@@ -89,7 +89,7 @@ use ikigai_core::{
 };
 use ikigai_rdf::{canonical_triples, BlankNodeLabels};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
-use oxigraph::model::{GraphName, NamedNodeRef, Quad, Term, Variable};
+use oxigraph::model::{GraphName, GraphNameRef, NamedNodeRef, Quad, QuadRef, Term, Variable};
 use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
 use oxigraph::sparql::{CancellationToken, QueryResults};
 use spargebra::SparqlParser;
@@ -446,7 +446,15 @@ pub fn load_vocabulary(store: &Store) -> Result<()> {
     Ok(())
 }
 
-/// A fresh in-memory store pre-seeded with the bundled ikigai vocabulary, loaded as the
+/// A fresh store holding only the vocabulary, as the per-query store starts.
+#[cfg(test)]
+fn store_with_vocabulary(labels: &mut BlankNodeLabels) -> Result<Store> {
+    let mut loaded = Loaded::new()?;
+    load_vocabulary_relabeled(labels, &mut loaded)?;
+    Ok(loaded.store)
+}
+
+/// Seed the per-query store in `loaded` with the bundled ikigai vocabulary, loaded as the
 /// named graph `urn:ikigai:vocab`. Bundled (`include_str!` via `ikigai_vocab::VOCABULARY`)
 /// rather than resolved through the kernel, so the schema is present even when no host
 /// mounts `urn:ikigai:vocab`; it's static, so it carries no golden thread and doesn't
@@ -454,19 +462,36 @@ pub fn load_vocabulary(store: &Store) -> Result<()> {
 /// graph — so `?e rdf:type/rdfs:subClassOf* ik:Endpoint` joins instances to this schema.
 ///
 /// Loaded through `labels` (see [`load_relabeled`]), unlike the public [`load_vocabulary`],
-/// so this store's every blank node carries a label `labels` issued.
-fn store_with_vocabulary(labels: &mut BlankNodeLabels) -> Result<Store> {
-    let store = Store::new().map_err(|e| Error::Endpoint(format!("store init: {e}")))?;
+/// so this store's every blank node carries a label `labels` issued. Its quads stay in
+/// `loaded` for [`merge_into_default_graph`], with the sources'.
+fn load_vocabulary_relabeled(labels: &mut BlankNodeLabels, loaded: &mut Loaded) -> Result<()> {
     let vocab_graph = NamedNodeRef::new(ikigai_vocab::VOCAB_IRI)
         .map_err(|e| Error::Endpoint(format!("vocab graph name: {e}")))?;
     load_relabeled(
-        &store,
+        loaded,
         RdfParser::from_format(RdfFormat::Turtle).with_default_graph(vocab_graph),
         ikigai_vocab::VOCABULARY.as_bytes(),
         labels,
     )
     .map_err(|e| Error::Endpoint(format!("loading the ikigai vocabulary: {e}")))?;
-    Ok(store)
+    Ok(())
+}
+
+/// The per-query store and every quad loaded into it, in the order each was inserted, as
+/// [`load_relabeled`] relabeled it. [`merge_into_default_graph`] copies them into the default
+/// graph from here instead of reading them back out of the store (ledger #4673).
+struct Loaded {
+    store: Store,
+    quads: Vec<Quad>,
+}
+
+impl Loaded {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            store: Store::new().map_err(|e| Error::Endpoint(format!("store init: {e}")))?,
+            quads: Vec::new(),
+        })
+    }
 }
 
 /// Load one document into the per-query `store`, its blank nodes relabeled through `labels` in
@@ -478,20 +503,33 @@ fn store_with_vocabulary(labels: &mut BlankNodeLabels) -> Result<Store> {
 ///
 /// Only for the PER-QUERY store, where `labels` issued every label in it. A shared store holds
 /// the caller's own blank nodes, and a label issued here could collide with one of them.
+///
+/// The quads stay in `loaded` after the store has them, for [`merge_into_default_graph`]. A
+/// document that fails to parse inserts nothing, as before: the caller refuses the request.
 fn load_relabeled(
-    store: &Store,
+    loaded: &mut Loaded,
     parser: RdfParser,
     bytes: &[u8],
     labels: &mut BlankNodeLabels,
 ) -> std::result::Result<usize, String> {
     labels.new_document();
-    let mut quads = Vec::new();
+    let start = loaded.quads.len();
     for quad in parser.for_slice(bytes) {
-        quads.push(labels.quad(quad.map_err(|e| e.to_string())?));
+        match quad {
+            Ok(quad) => loaded.quads.push(labels.quad(quad)),
+            Err(e) => {
+                loaded.quads.truncate(start);
+                return Err(e.to_string());
+            }
+        }
     }
-    let loaded = quads.len();
-    store.extend(quads).map_err(|e| e.to_string())?;
-    Ok(loaded)
+    let mut transaction = loaded
+        .store
+        .start_transaction()
+        .map_err(|e| e.to_string())?;
+    transaction.extend(&loaded.quads[start..]);
+    transaction.commit().map_err(|e| e.to_string())?;
+    Ok(loaded.quads.len() - start)
 }
 
 /// Copy every named graph's triples into the per-query `store`'s default graph, which is then
@@ -505,8 +543,36 @@ fn load_relabeled(
 /// held each of them. Each source still loads as its own named graph, so `GRAPH <g>` and
 /// `GRAPH ?g` see exactly what they did.
 ///
-/// The cost: the store holds each distinct triple once more, and a pass over its quads.
-fn merge_into_default_graph(store: &Store) -> Result<()> {
+/// The cost: the store holds each distinct triple once more. That is most of what a CONSTRUCT
+/// over one large source costs beyond its load: measured 2026-12-01 (ledger #4673, release
+/// build, `examples/construct_bookmarks.rs`), about 11.5 ms of a 38 ms request over 2,000
+/// bookmarks, of which about 4 ms was reading every quad back out of the store and decoding
+/// it. So the copies are made from the quads `loaded` holds, inserted by reference, whenever
+/// that yields the very store the read-back would: when no quad was loaded twice, the store
+/// lists its quads in the order they were inserted, newest first, which is `loaded`'s order
+/// reversed. A quad loaded twice (a triple a document states twice, or two TriG sources put
+/// in one named graph) is listed once, where it was first inserted; then the store is read
+/// back as before. Either way the default graph's order, and every answer's, is unchanged.
+fn merge_into_default_graph(loaded: &Loaded) -> Result<()> {
+    let store = &loaded.store;
+    if store.len().map_err(merging)? != loaded.quads.len() {
+        return merge_by_reading_back(store);
+    }
+    let mut transaction = store.start_transaction().map_err(merging)?;
+    for quad in loaded.quads.iter().rev() {
+        transaction.insert(QuadRef::new(
+            &quad.subject,
+            &quad.predicate,
+            &quad.object,
+            GraphNameRef::DefaultGraph,
+        ));
+    }
+    transaction.commit().map_err(merging)
+}
+
+/// The default graph's copies made from the store's own quads, read back in its order: the
+/// way [`merge_into_default_graph`] makes them when a quad was loaded twice.
+fn merge_by_reading_back(store: &Store) -> Result<()> {
     let merged = store
         .iter()
         .map(|quad| {
@@ -520,10 +586,12 @@ fn merge_into_default_graph(store: &Store) -> Result<()> {
             })
         })
         .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|e| Error::Endpoint(format!("merging the sources: {e}")))?;
-    store
-        .extend(merged)
-        .map_err(|e| Error::Endpoint(format!("merging the sources: {e}")))
+        .map_err(merging)?;
+    store.extend(merged).map_err(merging)
+}
+
+fn merging(e: oxigraph::store::StorageError) -> Error {
+    Error::Endpoint(format!("merging the sources: {e}"))
 }
 
 /// One SPARQL query form bound to `urn:sparql:{verb}`. Resolution is identical across all
@@ -589,7 +657,7 @@ impl Endpoint for SparqlEndpoint {
         let graph_list = inv.optional_str("graph")?.unwrap_or("");
 
         // Build the dataset, pre-seeded with the bundled ikigai vocabulary (see
-        // `store_with_vocabulary`). Each listed source is resolved through the kernel and
+        // `load_vocabulary_relabeled`). Each listed source is resolved through the kernel and
         // loaded as a named graph (named by its URI). `inv.source` records the source's
         // golden thread, so the cached result invalidates when any source changes.
         //
@@ -600,7 +668,8 @@ impl Endpoint for SparqlEndpoint {
         // which is what lets a CONSTRUCT's answer tell the template's fresh nodes from the
         // sources' (see `serialize_results`).
         let mut labels = BlankNodeLabels::new();
-        let store = store_with_vocabulary(&mut labels)?;
+        let mut loaded = Loaded::new()?;
+        load_vocabulary_relabeled(&mut labels, &mut loaded)?;
         let mut sources = Vec::new();
         // A source listed twice is the same source (ledger #2715): resolved and loaded once, in
         // the order it first appears. Loaded again it would be a second document, whose blank
@@ -628,21 +697,22 @@ impl Endpoint for SparqlEndpoint {
             // parsed here, so none is passed to size it by (see the assertion after `check_source`).
             limits::on_sparql_stack("", || {
                 for (graph, format, source, plain_json) in &sources {
-                    let loaded = load_relabeled(
-                        &store,
+                    let count = load_relabeled(
+                        &mut loaded,
                         RdfParser::from_format(*format).with_default_graph(*graph),
                         &source.bytes,
                         &mut labels,
                     )
                     .map_err(|e| Error::Endpoint(format!("loading <{}>: {e}", graph.as_str())))?;
-                    if *plain_json && loaded == 0 {
+                    if *plain_json && count == 0 {
                         return Err(refuse_empty_json(graph.as_str()));
                     }
                 }
                 Ok(())
             })?;
         }
-        merge_into_default_graph(&store)?;
+        merge_into_default_graph(&loaded)?;
+        let store = loaded.store;
 
         let answered = query_within_budget(
             query_str,
@@ -3258,6 +3328,97 @@ mod tests {
             assert!(select(&kernel, &args).is_err());
             assert!(select(&kernel, &args).is_err());
             assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    /// The default graph's copies made from the loaded quads build the very store that reading
+    /// them back out of it builds (ledger #4673): the same quads, listed in the same order, so
+    /// every answer over it is unchanged.
+    mod default_graph_merge {
+        use super::super::*;
+
+        const A: &str = r#"@prefix ex: <urn:ex:> .
+ex:a1 a ex:Item ; ex:link ex:shared ; ex:note [ ex:text "a's note" ] .
+ex:shared ex:title "Shared" .
+ex:a1 ex:says <<( ex:a1 ex:link ex:shared )>> .
+"#;
+        const B: &str = r#"@prefix ex: <urn:ex:> .
+ex:b1 a ex:Item ; ex:link ex:shared .
+ex:shared ex:title "Shared" .
+"#;
+        /// States one triple twice, so the store lists it once.
+        const TWICE: &str = r#"@prefix ex: <urn:ex:> .
+ex:c1 ex:title "Twice" .
+ex:c1 a ex:Item .
+ex:c1 ex:title "Twice" .
+"#;
+
+        fn load(sources: &[(&str, &str)]) -> Loaded {
+            let mut labels = BlankNodeLabels::new();
+            let mut loaded = Loaded::new().unwrap();
+            load_vocabulary_relabeled(&mut labels, &mut loaded).unwrap();
+            for (graph, ttl) in sources {
+                let graph = NamedNodeRef::new(graph).unwrap();
+                load_relabeled(
+                    &mut loaded,
+                    RdfParser::from_format(RdfFormat::Turtle).with_default_graph(graph),
+                    ttl.as_bytes(),
+                    &mut labels,
+                )
+                .unwrap();
+            }
+            loaded
+        }
+
+        fn listed(store: &Store) -> Vec<Quad> {
+            store.iter().collect::<std::result::Result<_, _>>().unwrap()
+        }
+
+        fn assert_same_store(sources: &[(&str, &str)]) {
+            let fast = load(sources);
+            merge_into_default_graph(&fast).unwrap();
+            let read_back = load(sources);
+            merge_by_reading_back(&read_back.store).unwrap();
+            let (fast, read_back) = (listed(&fast.store), listed(&read_back.store));
+            assert!(fast.iter().any(|q| q.graph_name.is_default_graph()));
+            assert_eq!(fast, read_back);
+        }
+
+        #[test]
+        fn copies_from_the_loaded_quads_list_as_the_read_back_does() {
+            let sources = [("urn:test:a", A), ("urn:test:b", B)];
+            let loaded = load(&sources);
+            // Distinct quads, so the copies come from `loaded`: a triple both sources hold is
+            // two quads, one per named graph, and one triple of the default graph.
+            assert_eq!(loaded.store.len().unwrap(), loaded.quads.len());
+            assert_same_store(&sources);
+        }
+
+        #[test]
+        fn a_quad_loaded_twice_is_read_back_and_lists_as_before() {
+            let sources = [("urn:test:a", A), ("urn:test:twice", TWICE)];
+            let loaded = load(&sources);
+            assert_eq!(loaded.store.len().unwrap() + 1, loaded.quads.len());
+            assert_same_store(&sources);
+        }
+
+        #[test]
+        fn a_source_that_fails_to_parse_holds_no_quads() {
+            let mut labels = BlankNodeLabels::new();
+            let mut loaded = Loaded::new().unwrap();
+            load_vocabulary_relabeled(&mut labels, &mut loaded).unwrap();
+            let held = loaded.quads.len();
+            let graph = NamedNodeRef::new("urn:test:broken").unwrap();
+            let broken = "<urn:ex:a> <urn:ex:p> <urn:ex:b> .\n<urn:ex:a> <urn:ex:p> .";
+            assert!(load_relabeled(
+                &mut loaded,
+                RdfParser::from_format(RdfFormat::Turtle).with_default_graph(graph),
+                broken.as_bytes(),
+                &mut labels,
+            )
+            .is_err());
+            assert_eq!(loaded.quads.len(), held);
+            assert_eq!(loaded.store.len().unwrap(), held);
         }
     }
 }
