@@ -213,7 +213,8 @@ Upstream has moved on, and the contract did not move with it.**
 
 - **Upstream state (GitHub API, 2026-12-16).** eyeron's last commit is `568aea1e27`
   (2026-12-13). The README has said "New development is happening in eyemind" since
-  `d4f2be1d67` (2026-12-04). It has 0.9.x releases weeks apart, and the repository is not
+  `d4f2be1d67` (2026-12-04). Releases 0.9.0 to 0.9.4 came out between 2026-11-08 and
+  2026-12-13 (crates.io), and the repository is not
   archived. eyemind 1.0.7 is JavaScript (npm). Its proof format is a Logic Script document of
   `step/4`, `derived/2` and `called/2` facts with its own checking rules (eyemind `LS-SPEC.md`
   §10-11). It contains no `pe:` vocabulary and no C-numbered conditions: `grep -c` for `C10`,
