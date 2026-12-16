@@ -31,6 +31,12 @@ futures = "0.3"
 ikigai-sparql = { path = "../ikigai-sparql", features = ["rdf-12"] }
 # 0.16.0 is the first conformance release on ikigai-core 0.5.
 ikigai-conformance = "0.16.0"
+# Design spike only (ledger #5029, docs/design/n3-proofs.md): N3 reasoning with checkable
+# proofs, exercised by tests/n3_spike.rs and examples/n3_bounds.rs. A dev-dependency, so no
+# consumer links it. Exact pin: the tests check eyeron's C1-C10 proof contract, not its
+# internals, and a new version is adopted on purpose. No `cli` feature: no HTTP client, no
+# file reads.
+eyeron = { version = "=0.9.4", default-features = false }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
