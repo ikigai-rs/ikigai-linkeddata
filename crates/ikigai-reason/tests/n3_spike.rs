@@ -55,9 +55,14 @@ fn a_forged_claim_is_invalid() {
         .proof
         .replace(":alice :memberOf :org", ":mallory :memberOf :org");
     assert_ne!(forged, proven.proof, "the forgery must change the proof");
-    let (verdict, _, valid, _) = check(&sources(RULES, DATA), &forged, Bounds::default()).unwrap();
-    assert!(!valid, "{verdict}");
-    assert!(verdict.starts_with("invalid"), "{verdict}");
+    let checked = check(&sources(RULES, DATA), &forged, Bounds::default()).unwrap();
+    assert!(!checked.valid, "{}", checked.verdict);
+    assert!(
+        checked.verdict.starts_with("invalid"),
+        "{}",
+        checked.verdict
+    );
+    assert!(!checked.failed.is_empty(), "{}", checked.report);
 }
 
 #[test]
@@ -66,10 +71,10 @@ fn a_proof_stops_checking_when_a_premise_leaves_its_source() {
     // proof fails C1 because a fact it cites is no longer given.
     let proven = prove(&sources(RULES, DATA), Bounds::default(), 0).unwrap();
     let edited = "@prefix : <http://example.org/> .\n:alice :memberOf :team .\n";
-    let (verdict, report, valid, _) =
-        check(&sources(RULES, edited), &proven.proof, Bounds::default()).unwrap();
-    assert!(!valid, "{verdict}");
-    assert!(report.contains("pe:id \"C1\""), "{report}");
+    let checked = check(&sources(RULES, edited), &proven.proof, Bounds::default()).unwrap();
+    assert!(!checked.valid, "{}", checked.verdict);
+    // Every report names all ten conditions, so assert on the FAILED ones.
+    assert!(checked.failed.contains(&"C1"), "{:?}", checked.failed);
 }
 
 #[test]
@@ -83,11 +88,11 @@ fn source_labels_are_not_evidence() {
         "\"urn:test:graph:name:elsewhere\"",
     );
     assert_ne!(relabeled, proven.proof, "the proof must cite the label");
-    let (verdict, _, valid, _) =
-        check(&sources(RULES, DATA), &relabeled, Bounds::default()).unwrap();
+    let checked = check(&sources(RULES, DATA), &relabeled, Bounds::default()).unwrap();
     assert!(
-        valid,
-        "if this fails, eyeron now checks labels: revisit the note. {verdict}"
+        checked.valid,
+        "if this fails, eyeron now checks labels: revisit the note. {}",
+        checked.verdict
     );
 }
 
@@ -112,12 +117,12 @@ fn scoped_negation_is_settled_and_a_forged_one_fails() {
     assert!(!proven.answer.contains(":d2"), "{}", proven.answer);
     assert!(proven.verdict.starts_with("checked:"), "{}", proven.verdict);
     let forged = proven.proof.replace(":d1", ":d2");
-    let (verdict, report, valid, _) =
-        check(&sources(NEGATION, DOCS), &forged, Bounds::default()).unwrap();
-    assert!(!valid, "{verdict}");
+    let checked = check(&sources(NEGATION, DOCS), &forged, Bounds::default()).unwrap();
+    assert!(!checked.valid, "{}", checked.verdict);
     assert!(
-        report.contains("pe:id \"C6\"") && report.contains("pe:id \"C9\""),
-        "{report}"
+        checked.failed.contains(&"C6") && checked.failed.contains(&"C9"),
+        "{:?}",
+        checked.failed
     );
 }
 
@@ -183,6 +188,40 @@ fn one_firing_can_pass_the_iteration_bound_so_the_answer_is_counted_too() {
         Err(Error::OverBudget { detail }) => assert!(detail.contains("1000 derived"), "{detail}"),
         other => panic!("expected OverBudget, got {other:?}"),
     }
+}
+
+#[test]
+fn the_proof_bound_follows_the_answer_bound() {
+    // 900 derived triples, a proof well over the 64 KiB input bound: the default proof bound
+    // is sized from max_derived_triples, so an honest answer under it is not refused.
+    let mut data = String::from("@prefix : <http://example.org/> .\n");
+    for i in 0..30 {
+        data.push_str(&format!(":a{i} :p :b{i} .\n"));
+    }
+    let rules = "@prefix : <http://example.org/> .\n{ ?a :p ?b . ?c :p ?d } => { ?a :q ?d } .\n";
+    let bounds = Bounds::default();
+    let proven = prove(&sources(rules, &data), bounds, 0).unwrap();
+    assert!(
+        proven.proof.len() > bounds.max_input_bytes,
+        "{}",
+        proven.proof.len()
+    );
+    assert!(bounds.max_proof_bytes >= bounds.max_derived_triples * 257);
+    // Lowered, the proof bound refuses with no answer.
+    let lowered = Bounds {
+        max_proof_bytes: 4 * 1024,
+        ..bounds
+    };
+    match prove(&sources(rules, &data), lowered, 0) {
+        Err(Error::OverBudget { detail }) => {
+            assert!(detail.contains("proof exceeds 4096"), "{detail}")
+        }
+        other => panic!("expected OverBudget, got {other:?}"),
+    }
+    assert!(matches!(
+        check(&sources(rules, &data), &proven.proof, lowered),
+        Err(Error::OverBudget { .. })
+    ));
 }
 
 #[test]

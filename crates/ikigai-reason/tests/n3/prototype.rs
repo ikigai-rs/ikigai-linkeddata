@@ -15,6 +15,10 @@ use ikigai_core::Error;
 pub struct Bounds {
     /// Total source bytes, checked before parsing.
     pub max_input_bytes: usize,
+    /// Proof bytes: refused after writing (`prove`) and before reading (`check`). Sized from
+    /// `max_derived_triples`, because an honest proof grows with its answer (about 257 bytes
+    /// per derived triple for a two-premise rule, `examples/n3_bounds.rs`).
+    pub max_proof_bytes: usize,
     /// eyeron's `max_iterations`: forward passes plus agenda steps.
     pub max_iterations: usize,
     /// eyeron's `max_match_steps`: steps in one premise search.
@@ -25,16 +29,37 @@ pub struct Bounds {
     pub max_derived_triples: usize,
 }
 
+/// Proof bytes allowed per derived triple: twice the measured 257, for wider rules.
+pub const PROOF_BYTES_PER_DERIVED_TRIPLE: usize = 512;
+
 impl Default for Bounds {
     fn default() -> Self {
+        let max_derived_triples = 10_000;
         Self {
             max_input_bytes: 64 * 1024,
+            max_proof_bytes: max_derived_triples * PROOF_BYTES_PER_DERIVED_TRIPLE,
             max_iterations: 100_000,
             max_match_steps: 200_000,
             max_backward_depth: 32,
-            max_derived_triples: 10_000,
+            max_derived_triples,
         }
     }
+}
+
+/// The outcome of one check.
+#[derive(Clone, Debug)]
+pub struct Checked {
+    /// The report's verdict line, such as `checked: 3 steps, 3 verified, 0 trusted`.
+    pub verdict: String,
+    /// The N3 report. It lists every condition, C1 to C10, whether or not it failed.
+    pub report: String,
+    /// No condition failed.
+    pub valid: bool,
+    /// How many justifications the checker accepted as obligations rather than verified.
+    pub trusted: usize,
+    /// The conditions that failed (`"C1"` to `"C10"`), one entry per failure, from the
+    /// report's failures rather than its text, which names every condition.
+    pub failed: Vec<&'static str>,
 }
 
 /// A derived answer with its proof and the independent check of that proof.
@@ -125,37 +150,46 @@ pub fn prove(sources: &[(&str, &str)], bounds: Bounds, now_ms: i64) -> Result<Pr
     }
     let answer = eyeron::result_to_string(&doc.prefixes, &result.derived);
     let proof = eyeron::proof_to_n3(&doc.prefixes, &result);
-    let (verdict, report, valid, trusted) = check(sources, &proof, bounds)?;
+    if proof.len() > bounds.max_proof_bytes {
+        return Err(Error::OverBudget {
+            detail: format!(
+                "Narrow the graph or the rules, or ask the host for a larger bound: N3 proof exceeds {} bytes.",
+                bounds.max_proof_bytes
+            ),
+        });
+    }
+    let checked = check(sources, &proof, bounds)?;
     // Our own proof failing our own check is an engine defect, not a caller error.
-    if !valid {
+    if !checked.valid {
         return Err(Error::Endpoint(format!(
-            "Report this reasoner defect: eyeron wrote a proof its own checker rejects ({verdict})."
+            "Report this reasoner defect: eyeron wrote a proof its own checker rejects ({}).",
+            checked.verdict
         )));
     }
     Ok(Proven {
         answer,
         proof,
-        report,
-        verdict,
-        trusted,
+        report: checked.report,
+        verdict: checked.verdict,
+        trusted: checked.trusted,
     })
 }
 
 /// Check `proof` against `sources` without running the reasoner.
 ///
-/// Returns the verdict line, the N3 report, whether the proof is valid, and how many
-/// justifications were trusted. An invalid proof is an answer (`pe:invalid`), not an
+/// An invalid proof is an answer (`pe:invalid`), not an
 /// error; a proof that cannot be read is `InvalidArgument` on `proof`.
-pub fn check(
-    sources: &[(&str, &str)],
-    proof: &str,
-    bounds: Bounds,
-) -> Result<(String, String, bool, usize), Error> {
-    if proof.len() > bounds.max_input_bytes {
+///
+/// This bounds the proof's bytes only. That bounds the check's time for a proof this
+/// kernel wrote, not for one a caller wrote: a forged search certificate costs seconds
+/// within a few kilobytes (`examples/n3_bounds.rs`), so the design keeps caller proofs
+/// off the request path (docs/design/n3-proofs.md, Q3).
+pub fn check(sources: &[(&str, &str)], proof: &str, bounds: Bounds) -> Result<Checked, Error> {
+    if proof.len() > bounds.max_proof_bytes {
         return Err(Error::OverBudget {
             detail: format!(
                 "Check a smaller proof, or ask the host for a larger bound: N3 proof exceeds {} bytes.",
-                bounds.max_input_bytes
+                bounds.max_proof_bytes
             ),
         });
     }
@@ -163,10 +197,11 @@ pub fn check(
     let labels: Vec<String> = sources.iter().map(|(l, _)| (*l).to_owned()).collect();
     let (report, text) = eyeron::proof_check_n3::check_proof_report(&doc, proof, None, &labels)
         .map_err(|e| invalid("proof", e.to_string()))?;
-    Ok((
-        report.verdict(),
-        text,
-        report.valid(),
-        report.obligations.len(),
-    ))
+    Ok(Checked {
+        verdict: report.verdict(),
+        report: text,
+        valid: report.valid(),
+        trusted: report.obligations.len(),
+        failed: report.failures.iter().map(|f| f.condition).collect(),
+    })
 }
