@@ -11,13 +11,19 @@ it was read from:
 - Revised 2026-12-23 after the first review of PR #108: the second printer defect, B1
   respecified, ikigai-script's run path, the upgrade section, depth and capability rules, and
   ikigai-gonk added to the inventory.
+- Revised again 2026-12-23 after the second review of PR #108 (at `55aeb86`): the expression
+  and update printer defects, the right-nested `Join`, a modifier below a select expression,
+  B1 respecified as repair plus net starting from ikigai-script PR 52, option A's incomplete
+  condition, B2's node bound as the caller's argument, and trace authority for the operator
+  only. The test's prototype repair is removed: PR 52 is the prototype.
 
 **The verdict is at the end.** Do not port Traqula, and do not build an extensible grammar.
 Build one exhaustive traversal of spargebra's algebra and one repairing printer, in ikigai-rdf's
 `algebra` module. Then move the existing walkers onto them one at a time, each behind the tests
 that pin it today. The algebra becomes a resource through its text faces, and each analysis is
 a named fact or rewrite over it. One finding needs action before any of that:
-**spargebra 0.4.9's printer changes the meaning of some queries in two ways, and ikigai-script
+**spargebra 0.4.9's printer changes the meaning of some queries and updates in several ways
+(four families, below), and ikigai-script
 0.7.0 runs what that printer writes, on every run of a SPARQL script** (§1.3). The live
 defect is now separate ledger work for ikigai-script and ikigai-nl. The shared printer (B1)
 replaces their local repairs later.
@@ -43,7 +49,9 @@ replaces their local repairs later.
 | `$R/ikigai-intray-0.8.0`, `$R/ikigai-markdown-0.7.0`, `$R/ikigai-shacl-0.8.1`, `$R/ikigai-layers-0.4.0` (layers 0.6 onward has no spargebra) | every spargebra use | 2026-12-16 |
 | https://github.com/ikigai-rs/ikigai-gonk-starter/blob/main/docs/resource-design.md (`1516b22`) | the resource-first method and naming rules this map follows | 2026-12-16 |
 | `$R/spargebra-0.4.9/src/algebra.rs:671-792` (`Display for GraphPattern`), `src/parser.rs:544-572` (`new_join`), `:1460-1525` (group filters), `:715-740` (modifier order), `src/update.rs:278-282` | the second printer defect, and why the wrap repair reparses exactly | 2026-12-23 |
-| https://github.com/oxigraph/oxigraph `lib/spargebra/src/algebra.rs` at `8ee0d5f` | each `Display for GraphPattern` arm compared with 0.4.9's (§1.3) | 2026-12-23 |
+| https://github.com/oxigraph/oxigraph `lib/spargebra/src/algebra.rs` at `8ee0d5f` | each `Display for GraphPattern` arm compared with 0.4.9's (§1.3); `Display for Expression` (`:224-310`, every arithmetic, unary and comparison operand parenthesized), read 2026-12-23 | 2026-12-23 |
+| https://github.com/oxigraph/oxigraph `lib/spargebra/src/update.rs:388-430` at `8ee0d5f` (`Display for DeleteInsertOperation`: a bare `WITH <g>` printed as `WITH`, and `INSERT {}` written when both templates are empty) | §1.3 Defect 4 | 2026-12-23 |
+| https://github.com/ikigai-rs/ikigai-script/pull/52 at `f2ff8af58bae0ae5cb8b5c736217ad93031141a2`: `src/faithful.rs` (repair, `normalize`, the net), `tests/faithful.rs`, `tests/faithful_differential.rs` | the local repair and net B1 starts from (§B1) | 2026-12-23 |
 | `$R/ikigai-script-0.7.0/src/endpoints.rs:819` (publish, `analyze`) and `:1467` (`plan_sparql`, `bind`) | where script prints | 2026-12-23 |
 | `$R/oxigraph-0.5.11/Cargo.toml:121,129` and `$R/oxigraph-0.5.14/Cargo.toml:129,137` | both enable `spargebra/sep-0002` | 2026-12-23 |
 | https://github.com/ikigai-rs/ikigai-gonk `src/web.rs:4696-4705` (`query_form`) and `src/sparql.rs:370-470` (`MAX_NESTING` 64, `MAX_QUERY_BYTES` 32 KiB) at `a22d71f` | gonk's own parse and bounds | 2026-12-23 |
@@ -137,8 +145,11 @@ variant silently. "Prints" means the code turns rewritten algebra back into text
 ### 1.3 The printer changes meaning (found by this spike)
 
 `tests/algebra_round_trip.rs` checks what survives text → algebra → text → algebra on the
-spargebra this workspace resolves (0.4.9). Two families of shapes do not survive. Both cause a
-wrong answer, and for an update, wrong writes.
+spargebra this workspace resolves (0.4.9). Four families of shapes do not survive: a
+sub-SELECT's modifiers (Defect 1), a nested group's FILTER or a right-nested join (Defect 2),
+arithmetic and unary operands (Defect 3), and two update forms (Defect 4). Each causes a wrong
+answer, wrong writes, or text that does not parse. Each is pinned in the test twice: the answer
+(or writes) of the source, and of the printed text.
 
 **Defect 1: a sub-SELECT's modifiers move to the outer query.** `SparqlGraphRootPattern`'s
 `Display` (`$R/spargebra-0.4.9/src/algebra.rs:1223-1260`) peels `OrderBy`, `Distinct`,
@@ -157,6 +168,7 @@ SELECT ?s WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o . } ORDER BY ASC(?s) } } ORD
 | `… OFFSET 1 } } LIMIT 3` | 3 → 4 | same |
 | `… ORDER BY ?s LIMIT 3 } } ORDER BY DESC(?s) LIMIT 1` | 1 → 3 | same |
 | `SELECT ?p WHERE { { SELECT DISTINCT ?s ?p WHERE { ?s ?p ?o } } }` (the inner DISTINCT becomes the outer's) | 5 → 3 | `a_nested_groups_filter_or_distinct_does_not_survive_the_printer` |
+| `SELECT ?s (1 AS ?one) WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } LIMIT 2 } } OFFSET 1`: the printer folds the `Extend` into the projection and keeps peeling, so the inner `LIMIT 2` replaces the outer `OFFSET 1`. A repair that stops its root chain at the first `Extend` (the first prototype's `fix_root`) misses it; PR 52's `phase` treats a foldable `Extend` as a fifth modifier | 1 → 2 | same |
 
 **Defect 2: a nested group's FILTER escapes.** `Display for GraphPattern`
 (`algebra.rs:685-728`) prints the left side of `Join`, `LeftJoin`, `Minus` and `Lateral`, and
@@ -172,6 +184,8 @@ sees the left side's variables.
 | `SELECT ?s ?x WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } VALUES ?x { 2 } }` (Join) | 1 row → 0 | `a_nested_groups_filter_or_distinct_does_not_survive_the_printer` |
 | `SELECT ?s WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } BIND(2 AS ?x) }` (Extend; with `?x` projected the root printer moves the BIND into the projection and the answer happens to survive) | 1 → 0 | same |
 | `SELECT * WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } LATERAL { VALUES ?x { 2 } } }` | 1 → 0 | same |
+| `SELECT * WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } MINUS { VALUES ?s { 7 } } VALUES ?x { 2 } }` (Minus, with a pattern after it) | 1 → 0 | same |
+| `SELECT * WHERE { VALUES ?x { 1 } { VALUES ?y { 5 } OPTIONAL { VALUES ?x { 2 } } VALUES ?z { 3 } } }` (a `Join` on the right of a `Join`, printed without braces: the OPTIONAL now joins `?x = 1`'s row and is dropped) | 0 → 1 | same |
 | `SELECT * WHERE { { ?s <urn:type> ?c FILTER NOT EXISTS { ?s <urn:label> ?o } } ?s ?p ?o }`, where one subject has a label and one has none | 2 → 4 | same |
 | `SELECT * WHERE { VALUES ?a { 1 } OPTIONAL { { VALUES ?b { 2 } FILTER(BOUND(?a)) } } }` | `?b` unbound → `?b = 2` | `an_optionals_nested_filter_becomes_its_join_condition` |
 | `DELETE { ?s ?p ?o } WHERE { { ?s <urn:type> ?c FILTER NOT EXISTS { ?s <urn:label> ?o } } ?s ?p ?o }` (printed through `update.rs:278-282`) | deletes `<urn:s2>`'s 2 quads → also deletes 2 of `<urn:s1>`'s 3 | `a_delete_where_with_a_nested_filter_deletes_more_once_printed` |
@@ -183,14 +197,53 @@ pushed at the root", "to be considered as the left join filter"). It also braces
 side of `Join` that is not a plain block, a `Join` included, and it replaces the root printer.
 Further cases found by that comparison:
 
-- `Minus { left: Filter }` prints without braces, but the answer survives. MINUS binds nothing,
-  so the escaped filter sees the same variables. The algebra is not equal.
+- `Minus { left: Filter }` prints without braces. The answer survives only when nothing follows
+  the MINUS in that group: a pattern after it binds more variables before the escaped filter
+  runs (the MINUS row above, 1 → 0). The first revision of this note said "the answer
+  survives"; that was wrong.
 - `Filter { inner: Filter }` prints as two filters in one group, which reparse as one `&&`
   filter. Same answers, unequal algebra.
-- `Join { right: Join }` prints without braces and reparses left-associated. Same answers,
-  unequal algebra.
+- `Join { right: Join }` prints without braces and reparses left-associated. The first revision
+  said "same answers"; that is false when the right `Join` holds an OPTIONAL, MINUS, BIND or
+  FILTER (the right-nested row above, 0 → 1). Wrapping it as `Join { empty, Join }` does not
+  help either: 0.4.9 prints a `Join` on the right without braces whatever it holds. The repair
+  makes joins left-deep instead, as PR 52 does. (The first revision's case,
+  `{ ?o ?q ?r . ?r ?t ?u }`, parses to one BGP and tested nothing:
+  `a_join_written_as_one_group_parses_to_one_bgp`.)
 - A `Filter` inside `EXISTS` is printed by the same arms, so every case above also occurs
   inside a FILTER EXISTS pattern.
+
+**Defect 3: arithmetic and unary operands lose their parentheses.** `Display for Expression`
+in 0.4.9 writes `Add`, `Subtract`, `Multiply` and `Divide` as `{a} op {b}`, and `UnaryPlus`,
+`UnaryMinus` and `Not` as `+{e}`, `-{e}`, `!{e}`, with no parentheses around an operand that
+binds more loosely. Main (`8ee0d5f`, `algebra.rs:268-300`) writes `({a} - {b})` and `-({e})`.
+
+| Source | Printed | Answer before → after | Test |
+| --- | --- | --- | --- |
+| `BIND(10 - (?v - 1) AS ?x)`, `?v = 5` | `10 - ?v - 1` | 6 → 4 | `arithmetic_loses_its_parentheses_once_printed` |
+| `BIND((?v + 1) * 2 AS ?x)` | `?v + 1 * 2` | 12 → 7 | same |
+| `BIND(-(?v - 4) AS ?x)` | `-?v - 4` | -1 → -9 | same |
+| `DELETE { ?s <urn:v> ?v } WHERE { ?s <urn:v> ?v FILTER(10 - (?v - 1) > 5) }`, values 5 and 1 | `10 - ?v - 1 > 5` | deletes both → keeps `<urn:a>`'s 5 | `a_delete_whose_filter_uses_arithmetic_deletes_less_once_printed` |
+| `FILTER(!(!(?v > 1)))` | `!!(?v > 1)` | not SPARQL 1.1 (`UnaryExpression` takes a `PrimaryExpression`); spargebra 0.4.9 accepts it and reads it back equal, another engine (a SERVICE endpoint) may refuse it | `nested_unary_operators_print_without_parentheses` |
+| `BIND(-(-(1)) AS ?x)` | `--1` | does not parse | same |
+
+**Defect 4: two update forms.** `Display for GraphUpdateOperation` in 0.4.9:
+
+- prints `WITH <g>` (parsed as `using: Some { default: [g], named: None }`, every named graph
+  readable) as `USING <g>`, which reads back as *no* named graph. A `GRAPH <g>` block in the
+  WHERE then matches nothing. `WITH <urn:g> DELETE { ?s <urn:v> ?v } WHERE { ?s <urn:v> ?v
+  FILTER NOT EXISTS { GRAPH <urn:g> { ?s <urn:k> ?k } } }` keeps `<urn:a>`'s protected value as
+  written and deletes it once printed
+  (`with_prints_as_using_so_a_graph_block_in_the_where_matches_nothing`). Main prints a bare
+  `WITH` (`update.rs:393-401`).
+- prints an operation whose DELETE and INSERT templates are both empty (`DELETE { } WHERE …`,
+  `INSERT { } WHERE …`) as `WHERE { … } ;`, which does not parse
+  (`an_update_with_both_templates_empty_prints_text_that_does_not_parse`). Main writes
+  `INSERT { }` in that case (`update.rs:409`).
+
+**Measured at scale (by the second review of PR #108, not rerun here).** Over 60,000 generated
+cases, the first prototype repair changed 1,486 answers, and ikigai-script PR 52's repair
+changed none and refused 2. That is why B1 starts from PR 52's code (§B1).
 
 **What ikigai-script 0.7.0 does with this.** Publish calls `analyze`
 (`$R/ikigai-script-0.7.0/src/endpoints.rs:819`), which checks the source and does not print.
@@ -211,9 +264,10 @@ through 0.7.0's `bind` deletes a row its author protected with a nested filter.
 ikigai-nl 0.8.0's `limited` prints the same way (`check.rs:779`), so a preview can differ from
 the draft a person publishes. That was found by reading the code; it was not run.
 
-Neither defect adds a graph name or changes the dataset, and the store's door checks again
-what it receives, so neither widens *graph* authority. Within the graphs the caller may
-write, though, Defect 2 changes which quads an update deletes or inserts. That is an
+No defect adds a graph name. Defect 4's `WITH` case changes the dataset, but only narrows it
+(no named graph instead of every one), and the store's door checks again what it receives, so
+none widens *graph* authority. Within the graphs the caller may write, though, Defects 2, 3 and
+4 change which quads an update deletes or inserts. That is an
 integrity harm, not only a wrong answer. It is the strongest argument in this note for one
 shared printer that prints correctly. The live fix is separate ledger work for ikigai-script and
 ikigai-nl (§Upgrade).
@@ -237,8 +291,10 @@ algebra is a resource through its faces. In-process doors keep passing the parse
 | text → algebra, twice | **Not equal** when the text has `[]`, a sequence path or an aggregate: each parse makes up random names | `the_same_text_parsed_twice_is_not_an_equal_algebra_when_it_makes_up_names` |
 | algebra → text → algebra | **Equal for the listed shapes only**: the `EXACT` list (SELECT over BGPs, paths, OPTIONAL, MINUS, FILTER (NOT) EXISTS, BIND, VALUES, `GRAPH`, `FROM`, `SERVICE`, LATERAL, one level of ORDER BY / LIMIT / OFFSET, `BASE`, triple terms), where no `Filter` is the unbraced side of another operator. It is **not** equal for the same operators in the §1.3 arrangements | `listed_shapes_survive_a_print_and_a_parse_exactly` |
 | algebra → text → algebra | **Not equal, same answers.** ASK, CONSTRUCT, DESCRIBE, aggregates and DELETE WHERE are printed with an extra sub-SELECT, so the text is not a fixed point | `wrapped_forms_are_not_equal_algebra_but_answer_the_same` |
-| algebra → text | **Wrong** for a LIMIT, OFFSET, ORDER BY or DISTINCT on a sub-SELECT under an outer SELECT (Defect 1), and for a nested group's FILTER on the unbraced side of Join, LeftJoin, Lateral or Extend, or as the whole right side of OPTIONAL (Defect 2), in queries and in update WHERE clauses (§1.3) | `a_nested_limit_offset_or_order_does_not_survive_the_printer`, `a_nested_groups_filter_or_distinct_does_not_survive_the_printer`, `an_optionals_nested_filter_becomes_its_join_condition`, `a_delete_where_with_a_nested_filter_deletes_more_once_printed` |
-| algebra → wrap repair → text → algebra (B1 prototype) | **Equal** for every `EXACT` shape, every §1.3 shape, and the MINUS, double-FILTER and right-nested Join shapes. Same answers and same deleted quads as the source | `the_prototype_repair_prints_every_shape_exactly`, `the_prototype_repair_answers_what_the_source_answers`, `a_delete_where_…` |
+| algebra → text | **Wrong**, in queries and in update WHERE clauses (§1.3): a LIMIT, OFFSET, ORDER BY or DISTINCT on a sub-SELECT under an outer SELECT, also below a select expression (Defect 1); a nested group's FILTER on the unbraced side of Join, LeftJoin, Lateral, Minus or Extend, or as the whole right side of OPTIONAL, and a Join on the right of a Join (Defect 2); an arithmetic or unary operand that binds more loosely (Defect 3); `WITH <g>` printed as `USING <g>` (Defect 4) | `a_nested_limit_offset_or_order_does_not_survive_the_printer`, `a_nested_groups_filter_or_distinct_does_not_survive_the_printer`, `an_optionals_nested_filter_becomes_its_join_condition`, `a_delete_where_with_a_nested_filter_deletes_more_once_printed`, `arithmetic_loses_its_parentheses_once_printed`, `a_delete_whose_filter_uses_arithmetic_deletes_less_once_printed`, `with_prints_as_using_so_a_graph_block_in_the_where_matches_nothing` |
+| algebra → text → parse | **Does not parse** for `-(-(e))` and for an update whose templates are both empty; **not SPARQL 1.1** (spargebra accepts it) for `!(!e)` (Defects 3, 4) | `nested_unary_operators_print_without_parentheses`, `an_update_with_both_templates_empty_prints_text_that_does_not_parse` |
+| algebra → text (size) | **Deeper than written.** Each `Or` and `And` is printed in its own parentheses, so a 300-term `\|\|` FILTER, 2 brackets deep as written, prints about 300 deep: over the doors' nesting bound of 64 | `a_wide_or_is_admitted_flat_and_printed_deep` |
+| algebra → repair → text → parse, compared in normal form (B1) | Not in this repository. ikigai-script PR 52 is the prototype; its `tests/faithful.rs` and `tests/faithful_differential.rs` are B1's bar (§B1) | PR 52 at `f2ff8af` |
 | algebra → SSE (`to_sse`) | One way. spargebra has no SSE reader. ikigai-sexpr can read SSE as a datum, but nothing maps that datum back to algebra | `$R/spargebra-0.4.9` (no reader); `$R/ikigai-sexpr-0.6.1` |
 | s-expression → SPARQL (ikigai-sexpr) | One way: text built by formatting, a SELECT-over-BGP subset; no SPARQL → s-expression direction | `$R/ikigai-sexpr-0.6.1/src/lib.rs:557-643` |
 | algebra → RDF | Does not exist | n/a |
@@ -250,8 +306,9 @@ Two consequences follow.
   features. It must never be the algebra value, because two parses of one text are unequal.
   Canonical relabeling of the made-up names is deferred (§Deferrals).
 - **Printing goes through one printer.** Only the printer this design adds (B1) may turn
-  algebra into text that anything runs. It repairs the shapes 0.4.9 misprints (§1.3, B1), so a
-  rewrite never has to refuse a query because of how it would print.
+  algebra into text that anything runs. It repairs the shapes 0.4.9 misprints (§1.3, B1), and
+  its net refuses, with a message that says so, the rare text it still cannot print
+  faithfully or that prints over the bounds.
 
 ### Declared transreptors and the SSE face
 
@@ -362,8 +419,10 @@ text did not.
 **Who may read a trace.** A trace shows another request's query text, its arguments and which
 check refused it. That can disclose another caller's graph names and parameters. So it is not
 under `urn:cap:sparql:query`. It requires a separate `urn:cap:sparql:trace`, which the host
-grants to its operator. A caller may also read the trace of a request made under its own
-capability: the trace records the issuing capability's identity, and the door compares it.
+grants to its operator. **Operator only.** The kernel refuses a caller without an endpoint's
+declared `requires` before the endpoint runs, so "a caller may also read its own trace" could
+not work beside `requires urn:cap:sparql:trace`. A per-caller trace would be a separate name
+with its own declaration; it is not proposed (§Deferrals).
 
 ### Atoms
 
@@ -394,8 +453,10 @@ would be a debug log, not an atom.
 | `trace:request:{id}` | `text/plain` (one line per step: name, version, outcome, the refusal message if any); `text/turtle` |
 
 **Naming nodes in the Turtle faces.** No blank nodes, and never spargebra's made-up names. The
-subject of a fact is the fact's own endpoint IRI, with the text's digest in the identifier, for
-example `urn:sparql:fact:kind:graph-read:text:{sha256}`. Each item under it is named by its
+subject of a fact is the fact's own endpoint IRI, with the digests of the text and of the base
+IRI in the identifier, because `base=` changes what relative IRIs mean and so changes the fact:
+for example `urn:sparql:fact:kind:graph-read:text:{sha256}:base:{sha256}`, with `base:none`
+when no base is given. Each item under it is named by its
 content: a graph read is the graph's own IRI under `ik:readsGraph`. A variable graph is the
 literal flag `ik:readsVariableGraph true`, not the variable's name, because `?g` may be a made-up
 name. A SERVICE is `ik:callsService` with its IRI or `ik:callsVariableService true`. The
@@ -557,7 +618,8 @@ it meets the new code at its next run.
 
 | Item lands | A script published under ikigai-script ≤ 0.7.0 | What its owner is told |
 | --- | --- | --- |
-| B1a (script and nl print through B1's repairing printer) | **Still runs, with a corrected answer** when its source has a §1.3 shape. Its answer becomes what its source means. An UPDATE script stops deleting or inserting what its nested filter excluded. Every other script prints to the same text as before (`a_plain_order_by_query_is_printed_unchanged_by_the_repair`, and `EXACT`), so its answer does not change | The release notes of the script and nl versions name both defects and the shapes. Owners whose stored scripts have a §1.3 shape are told directly: B1a includes a one-off scan of stored scripts on each host that upgrades, which lists them. The scan reads the sources with the operator's authority and prints nothing |
+| B1a (script and nl print through B1's repairing printer) | **Still runs, with a corrected answer** when its source has a §1.3 shape. Its answer becomes what its source means. An UPDATE script stops deleting or inserting what its nested filter excluded. Every other script means what it meant before (the net compares meanings), so its answer does not change. One whose printed text is over the bounds is refused with the message in §B1 | The release notes of the script and nl versions name the four defect families and the shapes. Owners whose stored scripts have a §1.3 shape are told directly: B1a includes a one-off scan of stored scripts on each host that upgrades, which lists them. The scan reads the sources with the operator's authority and prints nothing |
+| B1a, for a script published under a release that already has the local repair (ikigai-script with PR 52) | **Its answers must not change.** The local repair already gave it its source's answer; B1 must give the same. This is why B1a's done-when is every test in `tests/faithful.rs` and `tests/faithful_differential.rs` passing unchanged. A script the local net refused stays refused or now runs with its source's answer, never another answer | Nothing, unless a refusal goes away; then the release notes say which shapes now run |
 | B2 (shared traversal in ikigai-rdf) | No change: it is internal to ikigai-rdf, and its depth rule (below) admits everything the doors admit | Nothing |
 | B4a (store walkers onto `graph-read` and `egress`) | No change: each move keeps its pinning tests unchanged (§5 rule 6). A query the store refused before is still refused, and one it ran still runs | Nothing. A disagreement found by B4's corpus is its own stated decision, with release notes |
 | B4b (script `Scan` and nl `Named` onto B4) | Still runs. Publish checks a script once, so a published script was never LATERAL (refused at publish as if SERVICE) and never SERVICE. B4b admits LATERAL at publish for *new* scripts. A refusal at run time (`plan_sparql` re-checks) can only differ in wording | The SERVICE refusal sentence changes (Decision 7). The release notes quote the old and new sentences |
@@ -584,54 +646,105 @@ each at most once, in that order. Refuse when:
 - a `Filter` is the left side of `Join`, `LeftJoin` or `Lateral`, or the inner side of
   `Extend`, or the whole right side of `LeftJoin`, anywhere, `EXISTS` patterns included.
 
-That condition admits every `EXACT` shape. But it also refuses queries people write, and the
-§1.3 scripts already stored would be refused at their next run (§Upgrade).
+**That condition is incomplete**, and finding the complete one is a reason against option A.
+It misses a `Filter` on the left of `Minus` (the answer changes when a pattern follows the
+MINUS, §1.3), a `Join` on the right of a `Join`, a modifier below a foldable select
+expression, every arithmetic and unary operand (Defect 3), and `WITH` and empty templates
+(Defect 4). Each review of this note has found more shapes; a refusal that misses one runs the
+wrong query silently, where a repair with a net (option B) refuses it. Option A also refuses
+queries people write, and the §1.3 scripts already stored would be refused at their next run
+(§Upgrade).
 
-**Option B, a printer that prints correctly (recommended).** Before printing with 0.4.9's
-`Display`, wrap each misprinted child as `Join { left: empty Bgp, right: child }`. The
-positions are the ones Oxigraph main braces (a `Filter` on the left of `Join`, `LeftJoin`,
-`Lateral` and `Minus`, as the inner of `Filter` and `Extend`, and as the right of `LeftJoin`;
-a `Join` as the right of `Join`), plus every modifier out of order in a root chain. 0.4.9 prints a
-`Join` whose right side is not a block with braces, or as a sub-SELECT. The parser's `new_join` drops
-the empty group again (`parser.rs:544-550`), so the reparse is the original algebra.
-`tests/algebra_round_trip.rs` has this as a prototype (`mod repair`, about 120 lines). The
-prototype does not yet walk into `EXISTS`; B1 does, on B2's traversal. It reparses to an
-**equal** algebra for every `EXACT` shape, every §1.3 shape and the further shapes
-(`the_prototype_repair_prints_every_shape_exactly`). It answers what the source answers
-(`the_prototype_repair_answers_what_the_source_answers`), deletes what the source deletes
-(`a_delete_where_…`), and leaves a plain ORDER BY query's text unchanged
-(`a_plain_order_by_query_is_printed_unchanged_by_the_repair`).
+**Option B, repair plus net (recommended).** B1 starts from ikigai-script PR 52's
+`src/faithful.rs` (`f2ff8af`), which is the prototype; this repository's test no longer carries
+one. It has two parts.
 
-**Recommendation: B.** It refuses nothing, it keeps stored scripts running with the answer
-their source means, and when spargebra 0.5 ships main's printer, the wrap becomes a no-op that
-can be deleted. If B were chosen against, publish would check for A's condition in `analyze`
-(`endpoints.rs:819`), so that a script is refused once, at publish, with a message naming the
-shape. Run (`plan_sparql`, `:1467`) would check it again only as a guard.
+1. **Repair.** Before printing with 0.4.9's `Display`, rewrite the algebra so the printer
+   brackets what it would leave bare: joins made left-deep (join is associative, so no `Join`
+   is the right of one); a child the printer leaves unbraced replaced by `Join { left: empty
+   Bgp, right: child }` (the empty group is join's identity, and the printer braces it); a
+   modifier out of the parser's order in a root chain, counting a foldable `Extend` as a fifth
+   modifier, braced as a sub-SELECT; an arithmetic or unary operand that binds more loosely
+   wrapped as `COALESCE(e)`, which means `e`. It recurses through `EXISTS`, `GRAPH`, `UNION`,
+   `MINUS`, `OPTIONAL`, `SERVICE` and sub-SELECTs.
+2. **Net**, after printing, every time:
+   - check the printed text against the door's length and nesting bounds (64 levels today)
+     *before* parsing it. Printing can deepen: a 300-term `||` FILTER is admitted as written
+     but prints about 300 brackets deep (`a_wide_or_is_admitted_flat_and_printed_deep`);
+   - parse the printed text again;
+   - compare the normal form of the reparse with the normal form of the algebra it was printed
+     from, and refuse on any difference.
+
+   **Why not plain equality.** The two are rarely equal even when they mean the same thing: the
+   parser makes up fresh names for aggregates, `[]` and sequence paths on every parse (§2); the
+   printer wraps ASK, CONSTRUCT, DESCRIBE, a `Group` and an update's WHERE in a sub-SELECT; the
+   repair adds empty groups and re-associates joins. PR 52's `normalize` erases exactly these
+   (join nesting and the empty group, the `SELECT *` around a non-SELECT WHERE, a group written
+   as its own sub-SELECT, a duplicate projection, a BGP split in two, independent `BIND`s'
+   order) and nothing else: a FILTER, OPTIONAL, MINUS, BIND or modifier in another place is a
+   difference.
+
+   **What a caller is told.** The net refuses the request before anything runs, and says that
+   it did so because of printing, not because the query is wrong. Over the bound: "this query
+   prints {n} levels deep, over the bound of 64 (`MAX_SPARQL_NESTING`); nothing was run. Write
+   long `||` or `&&` chains as `IN (…)` or split the query." A difference: "this query could not
+   be printed for the store without changing its meaning, so nothing was run. Simplify the
+   nested groups or report the query." A run names the script (as PR 52's
+   `a_printed_text_deeper_than_the_bound_is_refused_not_parsed` pins). The wording follows
+   ACCESSIBILITY.md and is checked in B1's PR.
+
+So B1 refuses something, and that is a change from the first revision ("It refuses nothing",
+removed): text that prints over the bounds, and the rare shape the repair misses (2 in 60,000
+generated cases, by the second review's measurement). Each refusal is loud, where 0.4.9's
+printer is silent.
+
+**What must change in PR 52's code for shared use.**
+
+- **LATERAL.** `faithful.rs`'s `pattern` has no `Lateral` arm (it falls to `_ => {}`), so a
+  `Filter` on LATERAL's left is printed bare and the net refuses it. Script refuses LATERAL at
+  publish, so this is harmless there; the shared printer admits LATERAL and needs the arm: brace
+  a `Filter` on the left, recurse into both sides (the first prototype's arm, in this branch's history at `55aeb86`).
+- **`WITH`.** `pin_with` sets `WITH <g>`'s named graphs to `[<g>]`. That is right in script only
+  because its scoped door makes one graph the whole dataset. Shared, with `GRAPH <urn:h>` in the
+  WHERE, it deletes too much, and the net passes it, because it compares against the pinned
+  algebra. The shared printer instead prints `WITH <g>` itself for `using: Some { default: [g],
+  named: None }`, as main does (`update.rs:393-401`), and writes `INSERT { }` when both
+  templates are empty (`:409`). That needs B1 to print the update operation's head itself and
+  call `Display` only for templates and the pattern.
+- **The bound.** The nesting and length bounds are the caller's arguments, not script's
+  constants, and the stack is the caller's (`limits::on_sparql_stack` in script).
+- **Unknown kinds.** The `_ => {}` arms (a feature-added variant) stay, because the net refuses
+  what they misprint; B2's exhaustive enumerator lets B1 drop them for authority use.
+
+**Recommendation: B.** It keeps stored scripts running with the answer their source means,
+refuses loudly what it cannot print, and when spargebra 0.5 ships main's printer the repair
+becomes a no-op that can be deleted, leaving the net.
 
 | # | Item | Where | Bound | Done when |
 | --- | --- | --- | --- | --- |
-| B1 | **Repairing printer** (option B above). `algebra::print_query` / `print_update` wrap the misprinted children, including inside `EXISTS`, then print with `Display` | ikigai-rdf `algebra` | one module, ≤ 250 lines plus tests; one day | the prototype's tests in `algebra_round_trip.rs` pass against `print_query` / `print_update`, with `EXISTS` cases added; the `Display` tests stay as the record of 0.4.9 |
-| B1a | `bind` (script) and `limited` and `Probe::query` (nl) print through B1. Add the §1.3 shapes to their tests. This replaces the local repairs the separate script and nl ledger items make | ikigai-script, ikigai-nl | one PR each, ≤ 50 lines each | a stored script with each §1.3 shape runs at `plan_sparql` with the answer its source means, and a DELETE deletes what its source deletes |
-| B2 | **Shared traversal.** `algebra::Node` (every node kind, including templates, DESCRIBE, dataset, `USING`, update operations) and one iterative child enumerator on a heap stack. **Depth:** the traversal itself bounds only nodes, at `MAX_NODES` (16,384), not depth. It does not recurse, so depth costs no stack. A caller may add a depth bound as its own policy. The repeatability fold keeps its `MAX_DEPTH` of 128, because there a limit only makes an answer uncacheable. Authority facts (B4) take none (see below). Rebuild `repeatability_reasons` on it; enable `sep-0002` | ikigai-rdf | ≤ 400 lines; existing ikigai-rdf tests unchanged | `graph_patterns_visit_every_child` and `expressions_visit_every_child` pass unchanged; a new test lists every variant |
+| B1 | **Repair plus net** (option B above). `algebra::print_query` / `print_update` (repair, print, then the net), starting from PR 52's `faithful.rs` with the four changes listed | ikigai-rdf `algebra` | one module, ≤ 1,000 lines with its unit tests (PR 52's `faithful.rs` is 944); two days | every §1.3 shape in `algebra_round_trip.rs` prints and runs as its source, including inside `EXISTS`; a LATERAL with a filtered left side runs; `WITH <g>` with `GRAPH <h>` deletes what its source deletes; the 300-term `\|\|` is refused by the bound with the message above; the `Display` tests stay as the record of 0.4.9 |
+| B1a | `bind` (script) and `limited` and `Probe::query` (nl) print through B1. This replaces the local repairs the separate script and nl ledger items make | ikigai-script, ikigai-nl | one PR each, ≤ 50 lines each | **B1 replaces script's local repair only when every test in ikigai-script's `tests/faithful.rs` and `tests/faithful_differential.rs` passes unchanged** against it (and the same for nl's); a stored script with each §1.3 shape runs at `plan_sparql` with the answer its source means |
+| B2 | **Shared traversal.** `algebra::Node` (every node kind, including templates, DESCRIBE, dataset, `USING`, update operations) and one iterative child enumerator on a heap stack. **Bounds:** the node bound is **the caller's argument**, not a constant of the traversal: the repeatability fold passes its `MAX_NODES` (16,384); authority facts (B4) pass a bound derived from the door's text bound. A FILTER with a 20,000-item `IN` list is admitted at the doors today (found by the second review), so a fixed 16,384 would refuse it. The traversal bounds no depth. It does not recurse, so depth costs no stack. A caller may add a depth bound as its own policy. The repeatability fold keeps its `MAX_DEPTH` of 128, because there a limit only makes an answer uncacheable. Authority facts (B4) take none (see below). Rebuild `repeatability_reasons` on it; enable `sep-0002` | ikigai-rdf | ≤ 400 lines; existing ikigai-rdf tests unchanged | `graph_patterns_visit_every_child` and `expressions_visit_every_child` pass unchanged; a new test lists every variant |
 | B3 | **One cost walk.** Move `Cost` into ikigai-rdf (it is a join-shaped recursion, not a plain fold, so it keeps its own shape but ends the copy). ikigai-sparql's `budget` and `egress` call it | ikigai-rdf, ikigai-sparql | a move, ≤ 100 lines of change | every cost and egress test above passes unchanged |
 | B3a | The store calls B3, and its `budget.rs` copy is deleted | ikigai-store | one PR | store cost and egress tests unchanged |
-| B4 | **`graph-read` and `egress` facts** on B2, with authority-fact modules under `deny(clippy::wildcard_enum_match_arm)`. **No depth bound**, and a node bound no lower than what the doors admit. Today the doors bound pattern operators at 1,024 (`MAX_ALGEBRA_NODES`, `budget.rs:144`) and text at 1 MiB and 64 nesting levels, not expression depth. A FILTER of 300 `\|\|` terms or a UNION of 300 branches is admitted at `urn:sparql:select` and is deeper than 128. Such a fact that hits a bound must answer wide, which here means *refuse*. So the bound must not be reachable by an admitted query: B4 sets the facts' node bound from the 1 MiB text bound (a node costs at least one byte of text), not from the repeatability walk | ikigai-rdf | ≤ 400 lines; a corpus test comparing them with the store's `scope`/`confine` answers and script's `Scan` on the union of their test cases | the corpus agrees, or each disagreement is listed in the PR as a decision |
+| B4 | **`graph-read` and `egress` facts** on B2, with authority-fact modules under `deny(clippy::wildcard_enum_match_arm)`. **No depth bound**, and a node bound no lower than what the doors admit. Today the doors bound pattern operators at 1,024 (`MAX_ALGEBRA_NODES`, `budget.rs:144`) and text at 1 MiB and 64 nesting levels, not expression depth. A FILTER of 300 `\|\|` terms or a UNION of 300 branches is admitted at `urn:sparql:select` and is deeper than 128. Such a fact that hits a bound must answer wide, which here means *refuse*. So the bound must not be reachable by an admitted query: B4 passes B2 a node bound derived from the 1 MiB text bound (a node costs at least one byte of text), not the repeatability walk's 16,384 | ikigai-rdf | ≤ 400 lines; a corpus test comparing them with the store's `scope`/`confine` answers and script's `Scan` on the union of their test cases | the corpus agrees, or each disagreement is listed in the PR as a decision |
 | B4a | Move the store's `scope::pattern_graphs`, `reads_the_default_graph`, `confine::graphs_read` and `service.rs` walk onto B4, one PR each | ikigai-store | one walker per PR | that walker's pinning tests unchanged |
 | B4b | Move script's `Scan` refusals and nl's `Named` onto B4. Unify the SERVICE refusal sentence, keeping each door's remedy | ikigai-script, ikigai-nl | one PR each | their egress tests unchanged except the wording, which is a stated change |
-| B5 | Close the test gaps listed in §5, and pin the depth rule: `a_deep_filter_and_a_wide_union_admitted_today_are_not_refused_by_a_fact`. That test sends a 300-term `\|\|` FILTER and a 300-branch UNION to `urn:sparql:select` and to the store's scoped door, and asserts each is answered | ikigai-sparql, ikigai-store, ikigai-script, ikigai-nl | tests only | the new tests pass against today's code, and again unchanged after B4 and B4a |
+| B5 | Close the test gaps listed in §5, and pin the depth rule: `a_deep_filter_and_a_wide_union_admitted_today_are_not_refused_by_a_fact`. That test sends a 300-term `\|\|` FILTER, a 300-branch UNION and a FILTER with a 20,000-item `IN` list to `urn:sparql:select` and to the store's scoped door, and asserts each is answered | ikigai-sparql, ikigai-store, ikigai-script, ikigai-nl | tests only | the new tests pass against today's code, and again unchanged after B4 and B4a |
 | B6 | **Resources.** `urn:sparql:algebra:form:{form}`, `urn:sparql:fact:kind:{kind}`, `urn:sparql:rewrite:name:{name}` and `urn:sparql:transformation`, with the verbs, `requires` and faces in the resource map; vocabulary in ikigai-vocab under `https://ikigai-rs.dev/ns#`; Turtle subjects named by digest, never blank | ikigai-sparql, ikigai-vocab | ≤ 500 lines; conformance recipe over every new endpoint | a stored feed mapping's `graph-read` is a cached read, cut when the mapping changes |
 | B7 | ikigai-sexpr compiles to spargebra algebra, which is checked by B2's facts, and **keeps its own formatter** for the text it emits. Its tests assert the exact text, `PREFIX` lines and layout included (`$R/ikigai-sexpr-0.6.1/src/tests.rs:127-142`), and `Display` keeps neither. So B7 does not print through B1 | ikigai-sexpr | ≤ 300 lines | its existing tests pass unchanged; a new test parses each emitted text and asserts the algebra equals the one B7 built |
-| B8 | **`trace`.** Each door records its chain for one request (fact and rewrite names, versions, outcome) in memory. `urn:sparql:trace:request:{id}` serves it for the request's life, under `urn:cap:sparql:trace` or the issuing capability | ikigai-sparql, then ikigai-store | ≤ 200 lines | a refused query's trace names the fact that refused it; a caller without the capability is refused |
+| B8 | **`trace`.** Each door records its chain for one request (fact and rewrite names, versions, outcome) in memory. `urn:sparql:trace:request:{id}` serves it for the request's life, under `urn:cap:sparql:trace` only (operator) | ikigai-sparql, then ikigai-store | ≤ 200 lines | a refused query's trace names the fact that refused it; a caller without the capability is refused |
 
 ## Deferrals
 
 | Deferred | Trigger to start | Check by |
 | --- | --- | --- |
-| Report the printer defects to Oxigraph | Needs an explicit decision (D3): this spike posts nothing outside ikigai-rs. Main already braces Defect 2's arms, so a report would be about a 0.4.x release | 2027-01-31 |
-| Drop B1's wrap | A `Display` test in `algebra_round_trip.rs` fails because the answers agree (a fixed spargebra; main's printer is the candidate) | 2027-03-31, or the first spargebra 0.5 upgrade |
+| Report the printer defects to Oxigraph | Needs an explicit decision (D3): this spike posts nothing outside ikigai-rs. Main (`8ee0d5f`) already fixes Defects 2, 3 and 4 in its printer, so a report would be about a 0.4.x release | 2027-01-31 |
+| Drop B1's repair (keep the net) | **Every** `Display` defect test in `algebra_round_trip.rs` fails because the answers agree (a fixed spargebra; main's printer is the candidate). One fixed defect is not enough: the repair stays for the others | 2027-03-31, or the first spargebra 0.5 upgrade |
 | Canonical algebra identity (relabel made-up blank nodes and variables) | A cache or dedupe keyed by meaning rather than text; or `the_same_text_parsed_twice_…` fails | 2027-06-30 |
 | SSE reader (SSE → algebra) | An algebra must be stored or sent and read back as algebra (for example, the governed SERVICE design choosing to send SSE instead of text) | 2027-06-30 |
 | The full algebra in RDF (beyond the facts) | A consumer needs to query query structure that the facts do not cover | 2027-09-30 |
+| A caller reading its own trace (a separate endpoint name with its own `requires`) | Callers need to debug their own refused queries without the operator | 2027-06-30 |
 | `trace` kept as an atom beyond the request (B8 keeps it for the request only) | Debugging needs traces after the request; a host debugger asks for them | 2027-06-30 |
 | An extensible grammar, or Traqula-style exact source round trip | A syntax ikigai needs that spargebra cannot parse, or an editor that must rewrite a person's query and keep their text | 2027-06-30: re-read Traqula and spargebra 0.5 |
 | Whether doors keep accepting `ADJUST` | oxigraph 0.5.11 to 0.5.14 enable `spargebra/sep-0002` themselves, so `ADJUST` already parses and evaluates at `urn:sparql:select` today. What is left: B2 turns `sep-0002` on in ikigai-rdf, so the shared traversal names `Function::Adjust`, and repeatability must classify it (it is deterministic). Whether to refuse a non-standard function at the doors is the open question. It is deferred until SEP-0002 enters the SPARQL 1.2 draft, or is dropped from oxigraph | 2027-03-31 |
@@ -651,13 +764,18 @@ shape. Run (`plan_sparql`, `:1467`) would check it again only as a guard.
    - The alternatives are ikigai-sparql (pulls oxigraph into script and nl) or a new crate
      (one more thing to publish in lockstep).
 3. **The printer bug.**
-   - (a) Repair both defects in one shared printer (B1 option B, B1a), not a refusal (option
-     A). *Recommended*: no stored script is refused, and each answers what its source means.
+   - (a) Repair the four defect families in one shared printer with a net (B1 option B, B1a),
+     starting from ikigai-script PR 52, not a refusal (option A, whose condition is
+     incomplete). *Recommended*: a stored script answers what its source means, and what the
+     repair cannot print, or what prints over the bounds, is refused with a message saying so.
    - (b) Whether to report them to Oxigraph. That would post outside ikigai-rs, which this spike
      was told not to do, so it is your call.
 4. **ikigai-script 0.7.0 and ikigai-nl 0.8.0 are affected** (§1.3). The live defect has its
-   own ledger items, one for each crate, as separate work. Recommended: those items repair
-   locally now, and B1a replaces their repairs with the shared printer. Owners of stored
+   own ledger items, one for each crate, as separate work (script's is PR 52). Recommended:
+   those items repair locally now, and B1a replaces their repairs with the shared printer only
+   when it passes every test in script's `tests/faithful.rs` and
+   `tests/faithful_differential.rs`, so a script published under the local repair keeps its
+   answers. Owners of stored
    scripts with a §1.3 shape are told as in §Upgrade.
 5. **Scope stays a dataset replacement plus refusal, never an algebra rewrite** (§3, §5 rule
    5). *Recommended.*
@@ -669,8 +787,11 @@ shape. Run (`plan_sparql`, `:1467`) would check it again only as a guard.
    fact reports each part separately (constants, variable graph, default graph, dataset
    clauses, template targets). Each door decides what to refuse from those parts. There is no
    single merged list.
-9. **Depth.** Authority facts take no depth bound, and a node bound derived from the text
-   bound, so that no query the doors admit today is refused by a fact (B2, B4, B5).
+9. **Depth and size.** Authority facts take no depth bound, and B2's node bound is the
+   caller's argument: authority facts pass one derived from the text bound, so that no query
+   the doors admit today (a 20,000-item `IN` list included) is refused by a fact (B2, B4, B5).
    *Recommended.* The alternative is a stated narrowing of what the doors accept.
-10. **Trace authority.** A new `urn:cap:sparql:trace` for the host operator, plus the
-    issuing capability for its own requests (Resource map, B8). *Recommended.*
+10. **Trace authority.** A new `urn:cap:sparql:trace`, for the host operator only (Resource
+    map, B8). A caller reading its own trace would need a separate name with its own
+    `requires`, because the kernel refuses before the endpoint can compare capabilities; that
+    is deferred. *Recommended.*

@@ -20,6 +20,10 @@
 //!    pattern sent to a SERVICE) has to refuse these shapes or print them itself until the
 //!    printer is fixed. When this test fails because the answers agree, the printer is fixed:
 //!    move these shapes to `EXACT`.
+//! 5. The same holds for a nested group's FILTER, a `Join` on the right of a `Join`, an
+//!    arithmetic or unary operand, and an update's `WITH` or empty templates (second review of
+//!    #108). Each is pinned before and after printing. The repair that fixes them is not here:
+//!    ikigai-script PR 52 (`src/faithful.rs`) is the prototype B1 starts from.
 
 use oxigraph::io::RdfFormat;
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
@@ -217,7 +221,8 @@ fn labeled_store() -> Store {
 /// `LeftJoin`, `Lateral`, `Minus`, and the inner side of `Extend`, without braces, so a `Filter`
 /// there is reparsed as a filter of the OUTER group, where more variables are bound. A `Filter`
 /// that is the whole right side of an OPTIONAL is reparsed as the OPTIONAL's join condition,
-/// which sees the left side's variables. Each case is (text, rows before, rows after printing).
+/// which sees the left side's variables. A `Join` on the right of a `Join` is printed without
+/// braces too, so the group re-associates. Each case is (text, rows before, rows after printing).
 const FILTER_ESCAPES: &[(&str, &str, usize, usize)] = &[
     (
         "join: the left group's FILTER escapes",
@@ -244,6 +249,24 @@ const FILTER_ESCAPES: &[(&str, &str, usize, usize)] = &[
         4,
     ),
     (
+        "minus: the left group's FILTER escapes past a pattern after the MINUS (review 2 of #108)",
+        "SELECT * WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } MINUS { VALUES ?s { 7 } } VALUES ?x { 2 } }",
+        1,
+        0,
+    ),
+    (
+        "join: a Join on the right is printed without braces, so an OPTIONAL in it re-associates",
+        "SELECT * WHERE { VALUES ?x { 1 } { VALUES ?y { 5 } OPTIONAL { VALUES ?x { 2 } } VALUES ?z { 3 } } }",
+        0,
+        1,
+    ),
+    (
+        "select expression: the printer folds the Extend, then the sub-SELECT's LIMIT moves out",
+        "SELECT ?s (1 AS ?one) WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } LIMIT 2 } } OFFSET 1",
+        1,
+        2,
+    ),
+    (
         "sub-SELECT DISTINCT under an outer SELECT without one",
         "SELECT ?p WHERE { { SELECT DISTINCT ?s ?p WHERE { ?s ?p ?o } } }",
         5,
@@ -255,6 +278,7 @@ const FILTER_ESCAPES: &[(&str, &str, usize, usize)] = &[
 fn a_nested_groups_filter_or_distinct_does_not_survive_the_printer() {
     let store = labeled_store();
     for (case, text, rows, printed_rows) in FILTER_ESCAPES {
+        // `<urn:p>` is the only predicate the two stores share: the sub-SELECT case reads it.
         let parsed = parse(text);
         let printed = parsed.to_string();
         assert_eq!(answer(&store, parsed).len(), *rows, "{case}: {text}");
@@ -286,7 +310,11 @@ fn an_optionals_nested_filter_becomes_its_join_condition() {
 
 /// The quads left after running an update over [`labeled_store`].
 fn after_update(update: spargebra::Update) -> Vec<String> {
-    let store = labeled_store();
+    after_update_on(labeled_store(), update)
+}
+
+/// The quads left after running an update over `store`.
+fn after_update_on(store: Store, update: spargebra::Update) -> Vec<String> {
     SparqlEvaluator::new()
         .for_update(update)
         .on_store(&store)
@@ -318,185 +346,200 @@ fn a_delete_where_with_a_nested_filter_deletes_more_once_printed() {
         ["<urn:s1> <urn:label> \"x\""],
         "the printer is fixed: move it to EXACT\n  printed: {printed}"
     );
-    // The repair below prints text that deletes what the source deletes.
-    let repaired = SparqlParser::new()
-        .parse_update(&repair::print_update(&parsed))
-        .unwrap();
-    assert_eq!(after_update(repaired), after_update(parsed));
 }
 
-/// PROTOTYPE of B1's repair (not library code). Before printing with 0.4.9's `Display`, wrap each
-/// child the printer would leave unbraced as `Join { left: empty Bgp, right: child }`. The
-/// printer then puts that child in braces (or a sub-SELECT), and the parser's `new_join` drops
-/// the empty group again, so the reparse is the original algebra. The wrapped positions are
-/// the ones Oxigraph main (`8ee0d5f`) braces, plus every out-of-order modifier in a root chain.
-/// It does not walk into `EXISTS` (B1 does, on B2's traversal).
-mod repair {
-    use spargebra::algebra::GraphPattern;
-    use spargebra::GraphUpdateOperation;
-    use spargebra::{Query, Update};
+/// The printer writes `Add`, `Subtract`, `Multiply`, `Divide` and the unary operators without
+/// parentheses around an operand that binds more loosely (review 2 of #108). Each case is
+/// (text, `?x` as written, `?x` once printed).
+const ARITHMETIC: &[(&str, &str, &str)] = &[
+    (
+        "SELECT ?x WHERE { VALUES ?v { 5 } BIND(10 - (?v - 1) AS ?x) }",
+        "6",
+        "4",
+    ),
+    (
+        "SELECT ?x WHERE { VALUES ?v { 5 } BIND((?v + 1) * 2 AS ?x) }",
+        "12",
+        "7",
+    ),
+    (
+        "SELECT ?x WHERE { VALUES ?v { 5 } BIND(-(?v - 4) AS ?x) }",
+        "-1",
+        "-9",
+    ),
+];
 
-    fn braced(p: GraphPattern) -> GraphPattern {
-        GraphPattern::Join {
-            left: Box::new(GraphPattern::default()),
-            right: Box::new(p),
-        }
-    }
-
-    fn fix_box(p: &mut Box<GraphPattern>) {
-        fix(p);
-    }
-
-    /// Wrap `p` if it is a `Filter` (or, `join_too`, a `Join`), after fixing it.
-    fn fix_side(p: &mut Box<GraphPattern>, join_too: bool) {
-        fix(p);
-        if matches!(**p, GraphPattern::Filter { .. })
-            || (join_too && matches!(**p, GraphPattern::Join { .. }))
-        {
-            let inner = std::mem::take(&mut **p);
-            **p = braced(inner);
-        }
-    }
-
-    /// A pattern in a non-root position: any modifier starts a new root chain.
-    fn fix(p: &mut GraphPattern) {
-        match p {
-            GraphPattern::Bgp { .. } | GraphPattern::Path { .. } | GraphPattern::Values { .. } => {}
-            GraphPattern::Join { left, right } => {
-                fix_side(left, false);
-                fix_side(right, true);
-            }
-            GraphPattern::LeftJoin { left, right, .. } => {
-                fix_side(left, false);
-                fix_side(right, false);
-            }
-            GraphPattern::Lateral { left, right } | GraphPattern::Minus { left, right } => {
-                fix_side(left, false);
-                fix_box(right);
-            }
-            GraphPattern::Filter { inner, .. } | GraphPattern::Extend { inner, .. } => {
-                fix_side(inner, false)
-            }
-            GraphPattern::Union { left, right } => {
-                fix_box(left);
-                fix_box(right);
-            }
-            GraphPattern::Graph { inner, .. }
-            | GraphPattern::Service { inner, .. }
-            | GraphPattern::Group { inner, .. } => fix_box(inner),
-            GraphPattern::OrderBy { .. }
-            | GraphPattern::Project { .. }
-            | GraphPattern::Distinct { .. }
-            | GraphPattern::Reduced { .. }
-            | GraphPattern::Slice { .. } => fix_root(p),
-        }
-    }
-
-    /// A root chain, as `SparqlGraphRootPattern` peels it: at most one of each modifier, in the
-    /// parser's order (Slice, Distinct or Reduced, Project, OrderBy). A modifier out of that
-    /// order belongs to a sub-SELECT, so it is wrapped and becomes a new root.
-    fn fix_root(root: &mut GraphPattern) {
-        let mut stage = 0;
-        let mut p = root;
-        loop {
-            let rank = match p {
-                GraphPattern::Slice { .. } => 1,
-                GraphPattern::Distinct { .. } | GraphPattern::Reduced { .. } => 2,
-                GraphPattern::Project { .. } => 3,
-                GraphPattern::OrderBy { .. } => 4,
-                _ => return fix(p),
-            };
-            if rank <= stage {
-                fix_root(p);
-                let inner = std::mem::take(p);
-                *p = braced(inner);
-                return;
-            }
-            stage = rank;
-            p = match p {
-                GraphPattern::Slice { inner, .. }
-                | GraphPattern::Distinct { inner }
-                | GraphPattern::Reduced { inner }
-                | GraphPattern::Project { inner, .. }
-                | GraphPattern::OrderBy { inner, .. } => inner,
-                _ => unreachable!(),
-            };
-        }
-    }
-
-    pub fn print_query(query: &Query) -> String {
-        let mut query = query.clone();
-        match &mut query {
-            Query::Select { pattern, .. }
-            | Query::Construct { pattern, .. }
-            | Query::Describe { pattern, .. }
-            | Query::Ask { pattern, .. } => fix_root(pattern),
-        }
-        query.to_string()
-    }
-
-    pub fn print_update(update: &Update) -> String {
-        let mut update = update.clone();
-        for op in &mut update.operations {
-            if let GraphUpdateOperation::DeleteInsert { pattern, .. } = op {
-                fix_root(pattern);
-            }
-        }
-        update.to_string()
-    }
+fn int(n: &str) -> String {
+    format!("?x=\"{n}\"^^<http://www.w3.org/2001/XMLSchema#integer>")
 }
 
 #[test]
-fn the_prototype_repair_prints_every_shape_exactly() {
-    let mut failures = Vec::new();
-    let nested = [
-        "SELECT ?s WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } LIMIT 3 } } OFFSET 1",
-        "SELECT ?s WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } OFFSET 1 } } LIMIT 3",
-        "SELECT ?s WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } ORDER BY ?s LIMIT 3 } } \
-         ORDER BY DESC(?s) LIMIT 1",
-        "SELECT * WHERE { VALUES ?a { 1 } OPTIONAL { { VALUES ?b { 2 } FILTER(BOUND(?a)) } } }",
-        "SELECT * WHERE { VALUES ?a { 1 } OPTIONAL { { VALUES ?b { 2 } FILTER(BOUND(?a)) } FILTER(true) } }",
-        "SELECT * WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } MINUS { VALUES ?x { 2 } } }",
-        "SELECT * WHERE { { { VALUES ?s { 1 } FILTER(?s > 0) } FILTER(?s < 2) } }",
-        "SELECT * WHERE { ?s ?p ?o { ?o ?q ?r . ?r ?t ?u } }",
-    ];
-    let filters = FILTER_ESCAPES.iter().map(|(_, text, _, _)| *text);
-    for text in EXACT.iter().copied().chain(nested).chain(filters) {
+fn arithmetic_loses_its_parentheses_once_printed() {
+    let store = store();
+    for (text, before, after) in ARITHMETIC {
         let parsed = parse(text);
-        let printed = repair::print_query(&parsed);
-        let reparsed = parse(&printed);
-        if reparsed != parsed || repair::print_query(&reparsed) != printed {
-            failures.push(format!("{text}\n  printed: {printed}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn the_prototype_repair_answers_what_the_source_answers() {
-    let (store, labeled) = (store(), labeled_store());
-    for (store, text) in [
-        (&store, "SELECT ?s WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } LIMIT 3 } } OFFSET 1"),
-        (&store, "SELECT ?s WHERE { { SELECT ?s WHERE { ?s <urn:p> ?o } ORDER BY ?s LIMIT 3 } } ORDER BY DESC(?s) LIMIT 1"),
-        (&labeled, "SELECT * WHERE { VALUES ?a { 1 } OPTIONAL { { VALUES ?b { 2 } FILTER(BOUND(?a)) } } }"),
-    ]
-    .into_iter()
-    .chain(FILTER_ESCAPES.iter().map(|(_, text, _, _)| (&labeled, *text)))
-    {
-        let parsed = parse(text);
-        let printed = repair::print_query(&parsed);
+        let printed = parsed.to_string();
+        assert_eq!(answer(&store, parsed), [int(before)], "{text}");
         assert_eq!(
-            answer(store, parse(&printed)),
-            answer(store, parsed),
-            "{text}\n  printed: {printed}"
+            answer(&store, parse(&printed)),
+            [int(after)],
+            "the printer is fixed for {text}: move it to EXACT\n  printed: {printed}"
+        );
+    }
+}
+
+/// `<urn:a>` and `<urn:b>` with values 5 and 1 in the default graph.
+fn valued_store() -> Store {
+    let store = Store::new().unwrap();
+    let data = "<urn:a> <urn:v> \"5\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n\
+                <urn:b> <urn:v> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n";
+    store
+        .load_from_reader(RdfFormat::NTriples, data.as_bytes())
+        .unwrap();
+    store
+}
+
+#[test]
+fn a_delete_whose_filter_uses_arithmetic_deletes_less_once_printed() {
+    let text = "DELETE { ?s <urn:v> ?v } WHERE { ?s <urn:v> ?v FILTER(10 - (?v - 1) > 5) }";
+    let parsed = SparqlParser::new().parse_update(text).unwrap();
+    let printed = parsed.to_string();
+    assert!(printed.contains(" - ?v - "), "{printed}");
+    let reparsed = SparqlParser::new().parse_update(&printed).unwrap();
+    // As written, 10 - (5 - 1) = 6 and 10 - (1 - 1) = 10: both are over 5, both go.
+    assert!(after_update_on(valued_store(), parsed).is_empty());
+    // As printed, 10 - 5 - 1 = 4: `<urn:a>` stays.
+    assert_eq!(
+        after_update_on(valued_store(), reparsed),
+        ["<urn:a> <urn:v> \"5\"^^<http://www.w3.org/2001/XMLSchema#integer>"],
+        "the printer is fixed\n  printed: {printed}"
+    );
+}
+
+#[test]
+fn nested_unary_operators_print_without_parentheses() {
+    // `!(!e)` prints as `!!e`. The SPARQL 1.1 grammar's `UnaryExpression` takes a
+    // `PrimaryExpression`, so `!!e` is not SPARQL; spargebra 0.4.9 accepts it and reads it back
+    // equal, so another parser (a SERVICE endpoint) may refuse what ikigai sends.
+    let parsed = parse("SELECT * WHERE { VALUES ?v { 5 } FILTER(!(!(?v > 1))) }");
+    let printed = parsed.to_string();
+    assert!(printed.contains("FILTER(!!("), "{printed}");
+    assert_eq!(parse(&printed), parsed, "{printed}");
+    // `-(-(1))` prints as `--1`, which does not parse at all.
+    let parsed = parse("SELECT * WHERE { BIND(-(-(1)) AS ?x) }");
+    let printed = parsed.to_string();
+    assert!(printed.contains("(--\"1\""), "{printed}");
+    assert!(
+        SparqlParser::new().parse_query(&printed).is_err(),
+        "the printer or parser changed\n  printed: {printed}"
+    );
+}
+
+/// `<urn:a>` and `<urn:b>` with values in `<urn:g>`; `<urn:a>` is protected by `<urn:k>` there.
+fn graph_store() -> Store {
+    let store = Store::new().unwrap();
+    let data = "<urn:a> <urn:v> \"1\" <urn:g> .\n<urn:b> <urn:v> \"2\" <urn:g> .\n\
+                <urn:a> <urn:k> \"1\" <urn:g> .\n";
+    store
+        .load_from_reader(RdfFormat::NQuads, data.as_bytes())
+        .unwrap();
+    store
+}
+
+#[test]
+fn with_prints_as_using_so_a_graph_block_in_the_where_matches_nothing() {
+    let text = "WITH <urn:g> DELETE { ?s <urn:v> ?v } WHERE { ?s <urn:v> ?v \
+                FILTER NOT EXISTS { GRAPH <urn:g> { ?s <urn:k> ?k } } }";
+    let parsed = SparqlParser::new().parse_update(text).unwrap();
+    let printed = parsed.to_string();
+    assert!(
+        printed.contains("USING <urn:g>") && !printed.contains("WITH"),
+        "{printed}"
+    );
+    let reparsed = SparqlParser::new().parse_update(&printed).unwrap();
+    // As written: `WITH` leaves every named graph readable, so `<urn:a>` is protected.
+    assert_eq!(
+        after_update_on(graph_store(), parsed),
+        [
+            "<urn:a> <urn:k> \"1\" <urn:g>",
+            "<urn:a> <urn:v> \"1\" <urn:g>",
+        ]
+    );
+    // As printed: `USING` names no named graph, the NOT EXISTS is always true, both values go.
+    assert_eq!(
+        after_update_on(graph_store(), reparsed),
+        ["<urn:a> <urn:k> \"1\" <urn:g>"],
+        "the printer is fixed\n  printed: {printed}"
+    );
+}
+
+#[test]
+fn an_update_with_both_templates_empty_prints_text_that_does_not_parse() {
+    for text in [
+        "DELETE { } INSERT { } WHERE { ?s ?p ?o }",
+        "DELETE { } WHERE { ?s ?p ?o }",
+        "INSERT { } WHERE { ?s ?p ?o }",
+    ] {
+        let printed = SparqlParser::new().parse_update(text).unwrap().to_string();
+        assert!(printed.starts_with("WHERE"), "{text}\n  printed: {printed}");
+        assert!(
+            SparqlParser::new().parse_update(&printed).is_err(),
+            "the printer is fixed for {text}\n  printed: {printed}"
         );
     }
 }
 
 #[test]
-fn a_plain_order_by_query_is_printed_unchanged_by_the_repair() {
-    // The parser puts OrderBy UNDER Project, so a refusal of "a modifier under Project" would
-    // refuse this; the repair must leave it alone.
+fn a_join_written_as_one_group_parses_to_one_bgp() {
+    // The first prototype's right-nested `Join` case tested nothing: this is one BGP.
+    let parsed = parse("SELECT * WHERE { ?s ?p ?o { ?o ?q ?r . ?r ?t ?u } }");
+    let Query::Select { pattern, .. } = &parsed else {
+        unreachable!()
+    };
+    let spargebra::algebra::GraphPattern::Project { inner, .. } = pattern else {
+        panic!("{pattern:?}")
+    };
+    assert!(
+        matches!(&**inner, spargebra::algebra::GraphPattern::Bgp { patterns } if patterns.len() == 3),
+        "{inner:?}"
+    );
+}
+
+/// The deepest bracket nesting in `text`, outside string literals and IRIs.
+fn bracket_depth(text: &str) -> usize {
+    let (mut depth, mut deepest, mut quoted, mut iri) = (0usize, 0, false, false);
+    for c in text.chars() {
+        match c {
+            '"' if !iri => quoted = !quoted,
+            '<' if !quoted => iri = true,
+            '>' if !quoted => iri = false,
+            '(' | '{' if !quoted && !iri => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            ')' | '}' if !quoted && !iri => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+#[test]
+fn a_wide_or_is_admitted_flat_and_printed_deep() {
+    // 300 terms joined by `||` are 2 brackets deep as written, under the doors' bound of 64.
+    // The printer writes each `Or` in its own parentheses, so the text it sends is about 300
+    // deep: a shared printer must check the printed text against the bound too.
+    let terms = "|| ?v = 1 ".repeat(299);
+    let text = format!("SELECT * WHERE {{ ?s <urn:v> ?v FILTER(?v = 1 {terms}) }}");
+    assert!(bracket_depth(&text) <= 2, "{text}");
+    let printed = parse(&text).to_string();
+    let depth = bracket_depth(&printed);
+    assert!((299..=310).contains(&depth), "printed {depth} deep");
+}
+
+#[test]
+fn the_parser_puts_order_by_under_the_projection() {
+    // So a refusal of "a modifier under Project" would refuse every ORDER BY query.
     let parsed = parse("SELECT ?s WHERE { ?s ?p ?o } ORDER BY ?s LIMIT 2 OFFSET 1");
     assert!(matches!(
         &parsed,
@@ -504,5 +547,4 @@ fn a_plain_order_by_query_is_printed_unchanged_by_the_repair() {
             if matches!(&**inner, spargebra::algebra::GraphPattern::Project { inner, .. }
                 if matches!(&**inner, spargebra::algebra::GraphPattern::OrderBy { .. }))
     ));
-    assert_eq!(repair::print_query(&parsed), parsed.to_string());
 }
