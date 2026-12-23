@@ -17,16 +17,17 @@ const DATA: &str = "@prefix : <http://example.org/> .
 :team :partOf :org .
 ";
 
-fn sources<'a>(rules: &'a str, data: &'a str) -> [(&'a str, &'a str); 2] {
-    [
-        ("urn:test:rule:name:member", rules),
-        ("urn:test:graph:name:org", data),
-    ]
+fn rule(text: &str) -> [(&str, &str); 1] {
+    [("urn:test:rule:name:member", text)]
+}
+
+fn graph(text: &str) -> [(&str, &str); 1] {
+    [("urn:test:graph:name:org", text)]
 }
 
 #[test]
 fn derived_answer_carries_a_proof_that_checks() {
-    let proven = prove(&sources(RULES, DATA), Bounds::default(), 0).unwrap();
+    let proven = prove(&rule(RULES), &graph(DATA), Bounds::default(), 0).unwrap();
     assert!(
         proven.answer.contains(":alice :memberOf :org"),
         "{}",
@@ -50,12 +51,12 @@ fn derived_answer_carries_a_proof_that_checks() {
 
 #[test]
 fn a_forged_claim_is_invalid() {
-    let proven = prove(&sources(RULES, DATA), Bounds::default(), 0).unwrap();
+    let proven = prove(&rule(RULES), &graph(DATA), Bounds::default(), 0).unwrap();
     let forged = proven
         .proof
         .replace(":alice :memberOf :org", ":mallory :memberOf :org");
     assert_ne!(forged, proven.proof, "the forgery must change the proof");
-    let checked = check(&sources(RULES, DATA), &forged, Bounds::default()).unwrap();
+    let checked = check(&rule(RULES), &graph(DATA), &forged, Bounds::default()).unwrap();
     assert!(!checked.valid, "{}", checked.verdict);
     assert!(
         checked.verdict.starts_with("invalid"),
@@ -69,9 +70,15 @@ fn a_forged_claim_is_invalid() {
 fn a_proof_stops_checking_when_a_premise_leaves_its_source() {
     // What a cut means for a cached proof: re-checked against the edited graph, the old
     // proof fails C1 because a fact it cites is no longer given.
-    let proven = prove(&sources(RULES, DATA), Bounds::default(), 0).unwrap();
+    let proven = prove(&rule(RULES), &graph(DATA), Bounds::default(), 0).unwrap();
     let edited = "@prefix : <http://example.org/> .\n:alice :memberOf :team .\n";
-    let checked = check(&sources(RULES, edited), &proven.proof, Bounds::default()).unwrap();
+    let checked = check(
+        &rule(RULES),
+        &graph(edited),
+        &proven.proof,
+        Bounds::default(),
+    )
+    .unwrap();
     assert!(!checked.valid, "{}", checked.verdict);
     // Every report names all ten conditions, so assert on the FAILED ones.
     assert!(checked.failed.contains(&"C1"), "{:?}", checked.failed);
@@ -82,13 +89,13 @@ fn source_labels_are_not_evidence() {
     // The checker resolves a `pe:fact` against the merged sources; the label string is not
     // checked (SPEC 9.8 only requires a string). So a proof cannot say WHICH graph a premise
     // came from, and ikigai must bind the source set itself (the note's dependency set).
-    let proven = prove(&sources(RULES, DATA), Bounds::default(), 0).unwrap();
+    let proven = prove(&rule(RULES), &graph(DATA), Bounds::default(), 0).unwrap();
     let relabeled = proven.proof.replace(
         "\"urn:test:graph:name:org\"",
         "\"urn:test:graph:name:elsewhere\"",
     );
     assert_ne!(relabeled, proven.proof, "the proof must cite the label");
-    let checked = check(&sources(RULES, DATA), &relabeled, Bounds::default()).unwrap();
+    let checked = check(&rule(RULES), &graph(DATA), &relabeled, Bounds::default()).unwrap();
     assert!(
         checked.valid,
         "if this fails, eyeron now checks labels: revisit the note. {}",
@@ -108,7 +115,7 @@ const DOCS: &str = "@prefix : <http://example.org/> .
 
 #[test]
 fn scoped_negation_is_settled_and_a_forged_one_fails() {
-    let proven = prove(&sources(NEGATION, DOCS), Bounds::default(), 0).unwrap();
+    let proven = prove(&rule(NEGATION), &graph(DOCS), Bounds::default(), 0).unwrap();
     assert!(
         proven.answer.contains(":d1 :status :current"),
         "{}",
@@ -117,7 +124,7 @@ fn scoped_negation_is_settled_and_a_forged_one_fails() {
     assert!(!proven.answer.contains(":d2"), "{}", proven.answer);
     assert!(proven.verdict.starts_with("checked:"), "{}", proven.verdict);
     let forged = proven.proof.replace(":d1", ":d2");
-    let checked = check(&sources(NEGATION, DOCS), &forged, Bounds::default()).unwrap();
+    let checked = check(&rule(NEGATION), &graph(DOCS), &forged, Bounds::default()).unwrap();
     assert!(!checked.valid, "{}", checked.verdict);
     assert!(
         checked.failed.contains(&"C6") && checked.failed.contains(&"C9"),
@@ -135,7 +142,7 @@ fn a_fuse_refuses_on_graph() {
 :alice :memberOf :org .
 :alice :suspended true .
 ";
-    match prove(&sources(rules, data), Bounds::default(), 0) {
+    match prove(&rule(rules), &graph(data), Bounds::default(), 0) {
         Err(Error::InvalidArgument { name, detail }) => {
             assert_eq!(name, "graph");
             assert!(detail.contains("inference fuse"), "{detail}");
@@ -156,7 +163,7 @@ fn a_runaway_rule_refuses_with_no_partial_answer() {
         max_iterations: 500,
         ..Bounds::default()
     };
-    match prove(&[("urn:test:rule:name:count", rules)], bounds, 0) {
+    match prove(&[("urn:test:rule:name:count", rules)], &[], bounds, 0) {
         Err(Error::OverBudget { detail }) => {
             {
                 // A refusal names the limit and says what to do (ACCESSIBILITY.md).
@@ -184,7 +191,7 @@ fn one_firing_can_pass_the_iteration_bound_so_the_answer_is_counted_too() {
         max_derived_triples: 1_000,
         ..Bounds::default()
     };
-    match prove(&sources(rules, &data), bounds, 0) {
+    match prove(&rule(rules), &graph(&data), bounds, 0) {
         Err(Error::OverBudget { detail }) => assert!(detail.contains("1000 derived"), "{detail}"),
         other => panic!("expected OverBudget, got {other:?}"),
     }
@@ -193,33 +200,35 @@ fn one_firing_can_pass_the_iteration_bound_so_the_answer_is_counted_too() {
 #[test]
 fn the_proof_bound_follows_the_answer_bound() {
     // 900 derived triples, a proof well over the 64 KiB input bound: the default proof bound
-    // is sized from max_derived_triples, so an honest answer under it is not refused.
+    // is sized from max_derived_triples, so this honest answer is not refused for its proof.
     let mut data = String::from("@prefix : <http://example.org/> .\n");
     for i in 0..30 {
         data.push_str(&format!(":a{i} :p :b{i} .\n"));
     }
     let rules = "@prefix : <http://example.org/> .\n{ ?a :p ?b . ?c :p ?d } => { ?a :q ?d } .\n";
     let bounds = Bounds::default();
-    let proven = prove(&sources(rules, &data), bounds, 0).unwrap();
+    let proven = prove(&rule(rules), &graph(&data), bounds, 0).unwrap();
     assert!(
         proven.proof.len() > bounds.max_input_bytes,
         "{}",
         proven.proof.len()
     );
+    // 512 bytes per derived triple is a tunable default, not a guarantee: 257 is what this
+    // two-premise rule over short names costs.
     assert!(bounds.max_proof_bytes >= bounds.max_derived_triples * 257);
     // Lowered, the proof bound refuses with no answer.
     let lowered = Bounds {
         max_proof_bytes: 4 * 1024,
         ..bounds
     };
-    match prove(&sources(rules, &data), lowered, 0) {
+    match prove(&rule(rules), &graph(&data), lowered, 0) {
         Err(Error::OverBudget { detail }) => {
             assert!(detail.contains("proof exceeds 4096"), "{detail}")
         }
         other => panic!("expected OverBudget, got {other:?}"),
     }
     assert!(matches!(
-        check(&sources(rules, &data), &proven.proof, lowered),
+        check(&rule(rules), &graph(&data), &proven.proof, lowered),
         Err(Error::OverBudget { .. })
     ));
 }
@@ -231,7 +240,7 @@ fn input_is_bounded_before_parsing() {
         ..Bounds::default()
     };
     assert!(matches!(
-        prove(&sources(RULES, DATA), bounds, 0),
+        prove(&rule(RULES), &graph(DATA), bounds, 0),
         Err(Error::OverBudget { .. })
     ));
 }
@@ -246,8 +255,20 @@ fn external_reads_derive_nothing_and_the_clock_is_pinned() {
 { <file:///etc/hostname> log:content ?c } => { :read :text ?c } .
 { \"\" time:localTime ?t } => { :run :at ?t } .
 ";
-    let first = prove(&[("urn:test:rule:name:io", rules)], Bounds::default(), 0).unwrap();
-    let second = prove(&[("urn:test:rule:name:io", rules)], Bounds::default(), 0).unwrap();
+    let first = prove(
+        &[("urn:test:rule:name:io", rules)],
+        &[],
+        Bounds::default(),
+        0,
+    )
+    .unwrap();
+    let second = prove(
+        &[("urn:test:rule:name:io", rules)],
+        &[],
+        Bounds::default(),
+        0,
+    )
+    .unwrap();
     assert!(!first.answer.contains(":fetched"), "{}", first.answer);
     assert!(!first.answer.contains(":read"), "{}", first.answer);
     assert!(first.answer.contains("1970-01-01"), "{}", first.answer);
@@ -259,4 +280,75 @@ fn external_reads_derive_nothing_and_the_clock_is_pinned() {
         first.verdict
     );
     assert!(first.trusted >= 1);
+}
+
+#[test]
+fn a_graph_is_data_and_never_carries_rules() {
+    // Graph sources are read as RDF, never as N3: a rule, a fuse or a query in a graph would
+    // let the graph's author supply the program. Each is refused on `graph`.
+    let carried = [
+        (
+            "rule",
+            "@prefix : <http://example.org/> .\n{ ?s :memberOf ?g } => { ?s :admin true } .\n",
+        ),
+        (
+            "backward rule",
+            "@prefix : <http://example.org/> .\n{ ?s :admin true } <= { ?s :memberOf ?g } .\n",
+        ),
+        (
+            "fuse",
+            "@prefix : <http://example.org/> .\n{ ?s :memberOf :org } => false .\n",
+        ),
+        (
+            "query",
+            "@prefix : <http://example.org/> .\n@prefix log: <http://www.w3.org/2000/10/swap/log#> .\n{ ?s :memberOf ?g } log:query { ?s :memberOf ?g } .\n",
+        ),
+    ];
+    for (what, extra) in carried {
+        let data = format!("{DATA}{extra}");
+        match prove(&rule(RULES), &graph(&data), Bounds::default(), 0) {
+            Err(Error::InvalidArgument { name, detail }) => {
+                assert_eq!(name, "graph", "{what}");
+                assert!(
+                    detail.starts_with("Send rules as rule="),
+                    "{what}: {detail}"
+                );
+                assert!(
+                    detail.contains("urn:test:graph:name:org"),
+                    "{what}: {detail}"
+                );
+            }
+            other => panic!("expected a {what} in a graph to be refused, got {other:?}"),
+        }
+        // The check reads graphs the same way.
+        let proven = prove(&rule(RULES), &graph(DATA), Bounds::default(), 0).unwrap();
+        assert!(
+            matches!(
+                check(&rule(RULES), &graph(&data), &proven.proof, Bounds::default()),
+                Err(Error::InvalidArgument { ref name, .. }) if name == "graph"
+            ),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn an_existential_witness_has_one_label_in_the_answer_and_the_proof() {
+    // What lets a reader match a skolemized answer to its proof (note, Q2): eyeron names an
+    // existential witness the same way in the answer and in the proof, and the same way on
+    // every run over the same sources.
+    let rules = "@prefix : <http://example.org/> .
+{ ?s :memberOf ?g } => { ?s :badge _:b . _:b :for ?g } .
+";
+    let first = prove(&rule(rules), &graph(DATA), Bounds::default(), 0).unwrap();
+    let second = prove(&rule(rules), &graph(DATA), Bounds::default(), 0).unwrap();
+    let label = first
+        .answer
+        .split_whitespace()
+        .find(|word| word.starts_with("_:"))
+        .expect("the answer holds a witness")
+        .to_owned();
+    assert!(first.proof.contains(&label), "{label}\n{}", first.proof);
+    assert_eq!(first.answer, second.answer);
+    assert_eq!(first.proof, second.proof);
 }

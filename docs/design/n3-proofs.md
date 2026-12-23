@@ -10,7 +10,7 @@ posted upstream.
 
 **The verdict, up front: build it as a small, separate space `urn:reason:n3:*` in
 ikigai-reason, behind a feature, pinned to eyeron `=0.9.4`. Run only host-bound rule sets,
-never rule text from a request. Treat eyeron's C1-C10 contract as frozen at 0.9.4, because
+never rule text from a request, and read every graph as RDF data, never as N3. Treat eyeron's C1-C10 contract as frozen at 0.9.4, because
 upstream has moved to a different proof format.**
 
 ## What was reproduced
@@ -58,7 +58,7 @@ this kernel read. It does not mean a second implementation agreed.**
 - **Every premise through the kernel, under the caller's capability.** The sources are
   `graph=` IRIs resolved with `inv.source`, or through `urn:http:get` for HTTP(S), exactly as
   `resolve_graph` does today (`src/lib.rs:222-237`). The rule set is one more source,
-  `rule=`. The checker gets the source text this invocation read, never text the proof
+  `rule=`, and the only one read as N3: a graph source is data, read as RDF (Q2). The checker gets the source text this invocation read, never text the proof
   supplies. A caller who cannot read a premise graph cannot obtain the answer, the proof or the
   check: the read is `Denied` before eyeron runs. That is required, not just tidy, because
   **a proof discloses its premises**: `pe:uses { :alice :memberOf :team . }` is the premise
@@ -113,7 +113,7 @@ keyed (the convention core's role-templates note records as "keyed partitions":
 | `urn:reason:n3:rule:name:{name}` | Source | none | The host's N3 rule set, `text/n3`. Bound by the host (a file module, a store), never by a request. |
 | `urn:reason:n3:answer` | Source, Meta | `rule=` (one `urn:reason:n3:rule:` IRI), `graph=` (IRIs, as `urn:reason:closure` takes), `at=` (optional instant), bounds that can only lower | The derived triples, `text/n3`; RDF faces through `urn:rdf:transrept` when the answer has no graph terms, refused otherwise. |
 | `urn:reason:n3:proof` | Source, Meta | the same as the answer | The `pe:` proof, `text/n3`. |
-| `urn:reason:n3:check` | Source, Meta | `proof=` (a `urn:reason:n3:proof` IRI on the request path; any IRI or inline text only off it, Q3), `rule=`, `graph=`, `at=` | The `pe:Check` report, `text/n3`. `pe:invalid` is an answer, not an error. |
+| `urn:reason:n3:check` | Source, Meta | `proof=` (by default only the `urn:reason:n3:proof` IRI with the same arguments; any IRI or inline text only where the host sets `accept_caller_proofs`, Q3), `rule=`, `graph=`, `at=` | The `pe:Check` report, `text/n3`. `pe:invalid` is an answer, not an error, but only a host that accepts caller proofs can give it. |
 
 - **Rules as resources, and compilation as transreption.** A rule set is a resource like any
   graph, so an edit cuts the reads that depend on it, and every answer, proof and check that
@@ -129,12 +129,32 @@ keyed (the convention core's role-templates note records as "keyed partitions":
   is deferred (D3).
 - **Why `rule=` names a resource and is never inline text.** See Q3: rule text is a program,
   and eyeron's budgets do not bound its time.
+- **A graph source is data only.** eyeron's parser puts any `{ } => { }`, `<=`, `=> false` or
+  `{ } log:query { }` it meets into the program, whatever source it came from ($E
+  `src/parser.rs:703-730`), and `Document::merge` extends the merged `rules` ($E
+  `src/ast.rs:498`). Parsed as N3, a graph's author would supply the program, and decision 3
+  would not hold. So every `graph=` source is parsed as RDF (Turtle and the other syntaxes
+  `urn:reason:closure` reads), never as N3, and handed to eyeron as N-Triples, which cannot
+  carry a formula. A source that carries a rule, a backward rule, a fuse or a query is not
+  RDF and is refused with `InvalidArgument` on `graph`. The prototype takes rules and graphs as
+  separate arguments and pins this (`a_graph_is_data_and_never_carries_rules`, one case each,
+  in `prove` and in `check`).
 - **`at=`** is an `xsd:dateTime`. It is part of the request, so it is part of the cache key.
 - **Blank nodes: the answer and the report are skolemized, the proof is not.** ikigai graphs
   are skolemized. eyeron's report is `[] a pe:Check` with `pe:condition [ … ]` ($E `SPEC.md`
-  §9.9), and the answer can hold existential blank nodes. Both are skolemized as
-  `urn:reason:closure` skolemizes today (`skolemize` in `src/lib.rs`), keyed by the request.
-  The proof is the exception: it is served as the bytes eyeron wrote. It carries
+  §9.9), and the answer can hold existential blank nodes. Both are skolemized with the
+  scheme `urn:reason:closure` uses (`skolemize`, `src/lib.rs:298`). That function keys a
+  scope by a SHA-256 of three parts, a source IRI, a media type and the content, and names
+  each blank node `urn:ikigai:reason:blank:{digest}:{label}`. For an N3 answer or report the
+  three parts are the resource's own request IRI with its arguments, `text/n3`, and the N3
+  bytes eyeron wrote. One change from `skolemize`: the label is eyeron's own blank label, not
+  a parser-order relabeling. eyeron writes an existential witness with the same label in the
+  answer and in the proof, and the same label on every run over the same sources
+  (`an_existential_witness_has_one_label_in_the_answer_and_the_proof`: `_:b_f66002a4ae0b4d20`
+  in both). So a reader matches a skolem IRI in the answer to the proof's witness by its last
+  segment, `b_f66002a4ae0b4d20`, within the answer and proof of the same `rule=`, `graph=` and
+  `at=`. The digest scopes the name to that answer; the label ties it to the proof. The proof is
+  the exception: it is served as the bytes eyeron wrote. It carries
   `pe:binding [ … ]` nodes (§9.8) and existential witnesses, and C8 requires that each
   witness is a fresh blank node, so a skolemized proof would no longer be the proof the
   checker reads. Whether a proof with skolemized `pe:binding` nodes (but blank witnesses)
@@ -178,7 +198,7 @@ eyeron's budgets ($E `SPEC.md` §6.4; `src/reasoner.rs:925-982`):
 | `max_backward_solutions_per_goal` | 1,024 | Retained substitutions per backward goal |
 | `max_term_bytes` | 16 MiB | Term text in one derived fact |
 | term nesting | 64 levels | Parse error on input, `TermDepth` on derived terms |
-| proof-check matches | 200,000, fixed (`MAX_PROOF_MATCHES`) | Exhaustion fails the check, never `checked` ($E `src/proof_check_n3.rs:20`, `SPEC.md` §9.9) |
+| proof-check search steps | 200,000 per search, fixed (`SearchBudget::for_proof`, `DEFAULT_MAX_MATCH_STEPS`) | C9's searches. Exhaustion leaves an obligation (`pe:trusted`), it does not fail the check: `checked with obligations`, never `checked` ($E `src/reasoner.rs:96-101`, `SPEC.md` §9.6.1, §9.9) |
 
 What they do not bound, measured with `examples/n3_bounds.rs` (release build, 11th Gen Intel
 Core i7-11800H, rustc 1.100.1, 2026-12-16; a test build ran on the same machine during the run):
@@ -199,22 +219,33 @@ data's size. The design therefore bounds both:
    reviewed program, not request input. That is the same reason ikigai-sparql bounds the shape
    of a query's algebra (`MAX_JOIN_OPERANDS`, `MAX_ALGEBRA_NODES`), except that here the shape is
    fixed by whoever binds the rule.
+   A graph source cannot widen this: it is parsed as RDF, and one that carries a rule, a fuse
+   or a query is refused on `graph` (Q2).
 2. **Data is bounded before the run.** `max_input_bytes` before parsing (the prototype), then
    `max_input_triples` after parsing, with a default of 1,000 as in ikigai-reason.
 3. **eyeron's own budgets** are passed through, at host ceilings well below its defaults. The
    prototype uses `max_iterations` 100,000.
 4. **The answer is counted after the run:** `max_derived_triples` (prototype default 10,000) and
-   `max_proof_bytes`, sized from it: 512 bytes per derived triple, twice the measured 257, so
-   5,120,000 bytes by default. An honest answer under the triple bound is not refused for its
-   proof (`the_proof_bound_follows_the_answer_bound`, 900 triples with a proof over 64 KiB).
+   `max_proof_bytes`, sized from it: 512 bytes per derived triple, so 5,120,000 bytes by
+   default. 512 is a tunable default, not a guarantee. It is twice the 257 bytes measured for a
+   two-premise rule over short names, and most of eyeron's packaged example proofs exceed 512
+   bytes per rule step, so a host whose rules are wider or whose names are longer raises it.
+   `the_proof_bound_follows_the_answer_bound` shows only that this answer (900 triples, a proof
+   over 64 KiB) is not refused for its proof.
    As in ikigai-reason, this limits the answer, not peak memory.
 5. **Off the request path for untrusted data,** until eyeron can be stopped inside its loop:
    the same advice ikigai-reason's README gives for `reasonable`.
-6. **A caller's proof is checked off the request path.** Checking does not call the reasoner,
+6. **A caller's proof is refused unless the host accepts it.** Checking does not call the reasoner,
    but it is not cheap. To settle a negation, C9's closure step matches every forward rule's
    premise against the facts the proof's certificate lists ($E `SPEC.md` §9.6.1 step 2): the
-   empty-join shape, on facts the caller chose. `MAX_PROOF_MATCHES` (200,000,
-   `src/proof_check_n3.rs:20`) caps one search, not a check. Measured with
+   empty-join shape, on facts the caller chose. Those searches run under
+   `SearchBudget::for_proof` ($E `src/reasoner.rs:96-101`), whose step limit is
+   `DEFAULT_MAX_MATCH_STEPS` (200,000), per search, not per check. Running out does not fail
+   the check: a test the checker cannot decide within its budget is not settled and stays an
+   obligation ($E `SPEC.md` §9.6.1, §9.9). That is the `checked with obligations` verdict
+   below. **A consumer must read `pe:trusted` (and the `pe:obligation` list), not only the
+   absence of failures**: a forged certificate can buy `checked with obligations`, never
+   `checked`. Measured with
    `examples/n3_bounds.rs` ("forged certificate" lines): a proof written for the rules without
    an empty-join rule, with `:y pe:derived {}` and every `:p` fact appended by hand, checked
    against the host rules that include it:
@@ -227,21 +258,33 @@ data's size. The design therefore bounds both:
    (Release build on an Apple-silicon Mac, rustc 1.100.1, 2026-12-17: a different machine from
    the table above, so compare rows within a table, not across them.) A 22 KB proof is under
    any proof bound that admits an honest answer, so no byte bound alone makes a caller's check
-   cheap, and the checker exposes no per-check budget to count steps or listings against. So
-   `urn:reason:n3:check` on the request path takes `proof=` only as a `urn:reason:n3:proof`
-   IRI with the same `rule=`, `graph=` and `at=`: a proof this kernel wrote, under
-   `max_proof_bytes`, whose check `prove` already ran. Inline proof text, or any other proof
-   IRI, is refused there (`InvalidArgument` on `proof`) and checked by a job off the request
-   path, still under `max_proof_bytes`. Anyone else checks a proof with their own copy of the
-   checker, which is what makes the proof portable. A per-check step and listing count on the
-   request path is deferred (D10).
-7. **A budget refusal is cached for a bounded time.** An `Incomplete` run took 2.9 s before it
-   refused (the table above), and an uncached refusal recomputes on every read. Each
-   `OverBudget` from the run (an `Incomplete` run, the derived-triple bound, the proof bound)
-   sets `inv.failure_expires_in(…)` (ikigai-core 0.5.17 `src/endpoint.rs:3044`) to a host-set
-   `budget_refusal_ttl`, default 60 s. The same request gets the same refusal until then.
-   Refusals before the run (input bytes, input triples, a refused `rule=` or `proof=`) are
-   cheap and set no expiry.
+   cheap, and the checker exposes no per-check budget to count steps or listings against.
+
+   **What decides whether a caller's proof is accepted.** An endpoint cannot tell whether it
+   is on a request path: a job and a request reach it the same way. So the decision is a
+   host-set bound, `accept_caller_proofs`, which defaults to refuse and which a request cannot
+   raise. With it refused, `proof=` has one legal value: the `urn:reason:n3:proof` IRI with
+   the same `rule=`, `graph=` and `at=`, a proof this kernel wrote, under `max_proof_bytes`,
+   whose check `prove` already ran. Any other value, inline text or another IRI, is
+   `InvalidArgument` on `proof`. A consequence the reader should know: with it refused, the
+   check cannot answer `pe:invalid`, because a kernel-written proof that fails its own check is
+   an `Endpoint` defect and is never served (the refusal table). The check then restates a
+   verdict the kernel already reached; it is useful as a citable report, not as a test of
+   someone else's proof. A host that sets `accept_caller_proofs` (a job runner, an auditor's
+   host) accepts any proof IRI or inline text, still under `max_proof_bytes`, and accepts the
+   time cost measured above. Anyone else checks a proof with their own copy of the checker,
+   which is what makes the proof portable. A per-check step and listing count is deferred
+   (D10). This is decision 6.
+7. **A budget refusal is not cached, so it recomputes on every read.** The kernel never caches
+   `OverBudget`, `Timeout` or `GaveUp`, even when the endpoint states an expiry (ikigai-core
+   0.5.17 `src/kernel.rs:4695-4727`, `cache_failure`; the `failure_expires_at` documentation in
+   `src/endpoint.rs` says why): a budget is an admission input, not part of the cache key, so
+   a cached refusal would be served to a run with a larger budget. An `Incomplete` run that
+   took 2.9 s before it refused (the table above) costs 2.9 s on every read of the same
+   request. The defense is not a cache: it is host ceilings low enough that one refusal is
+   affordable, which is why item 3 sets `max_iterations` at 100,000 against eyeron's
+   1,000,000, and why item 1 keeps the rule shapes host-bound. Refusals before the run (input
+   bytes, input triples, a refused `rule=`, `graph=` or `proof=`) are cheap.
 
 ### What a refusal looks like
 
@@ -249,11 +292,13 @@ data's size. The design therefore bounds both:
 | --- | --- | --- |
 | Input over bound | `OverBudget` | "Send fewer or smaller sources, or ask the host for a larger bound: N3 input exceeds 65536 bytes." (`input_is_bounded_before_parsing`) |
 | Proof over bound | `OverBudget`, no answer | "Narrow the graph or the rules, or ask the host for a larger bound: N3 proof exceeds 4096 bytes." from `prove`; "Check a smaller proof, …" from `check` (`the_proof_bound_follows_the_answer_bound`) |
-| A caller's proof on the request path | `InvalidArgument` on `proof` (design): "Name a `urn:reason:n3:proof` resource, or check this proof off the request path: a caller's proof can take seconds to check." | |
+| A caller's proof where the host does not set `accept_caller_proofs` | `InvalidArgument` on `proof` (design): "Name the `urn:reason:n3:proof` resource for these arguments, or ask the host to accept caller proofs: a caller's proof can take seconds to check." | |
+| A rule, fuse or query in a graph source | `InvalidArgument` on `graph`: "Send rules as rule=, and a graph as RDF Turtle: <…> is not RDF data: …" | (`a_graph_is_data_and_never_carries_rules`) |
 | A budget reached (`Incomplete`) | `OverBudget`, **no partial answer** | "Narrow the graph or the rules, or ask the host for a larger bound: N3 reasoning incomplete (limits reached: iteration limit)." (`a_runaway_rule_refuses_with_no_partial_answer`) |
 | Answer over bound | `OverBudget` | "… N3 answer exceeds 1000 derived triples." (`one_firing_can_pass_the_iteration_bound_so_the_answer_is_counted_too`) |
 | `=> false` fuse fired | `InvalidArgument` on `graph`, naming the rule and the matched instance, as an OWL RL contradiction refuses in `urn:reason:closure` | (`a_fuse_refuses_on_graph`) |
-| N3 syntax error | `InvalidArgument` on `graph` (prototype) or `rule` (design), naming the source | |
+| N3 syntax error in a rule set | `InvalidArgument` on `rule`, naming the source | |
+| RDF syntax error in a graph | `InvalidArgument` on `graph`, naming the source (the same refusal as a rule in a graph) | |
 | Our own proof fails our own check | `Endpoint`: a reasoner defect, never served | |
 | A proof that fails a check | **not an error**: a `pe:invalid` report naming each failed condition | (`a_forged_claim_is_invalid`) |
 
@@ -358,24 +403,31 @@ When briefed (see Decisions), in this order:
      `cargo test -p ikigai-reason --features n3` run with it on.
    - **wasm compile.** `n3` in `wasm-features`, so the existing wasm32 clippy gate builds it.
    - **wasm runtime.** B7's job.
-2. **B2. Rule resolution.** `rule=` accepts only `urn:reason:n3:rule:` IRIs, resolved with
-   `inv.source`. Inline text and other prefixes are refused, and the content-addressed compile
-   memo is added, bounded at `max_compiled_rules` entries.
+2. **B2. Rule and graph resolution.** `rule=` accepts only `urn:reason:n3:rule:` IRIs,
+   resolved with `inv.source`. Inline text and other prefixes are refused, and the
+   content-addressed compile memo is added, bounded at `max_compiled_rules` entries. `graph=`
+   sources are parsed as RDF, never as N3, and handed to eyeron as N-Triples; a graph that
+   carries a rule, a fuse or a query is refused with `InvalidArgument` on `graph` (Q2).
 3. **B3. Bounds.** Host ceilings with lower-only arguments; `max_input_triples` after parsing;
-   `max_proof_bytes`; caller proofs refused on the request path; a failure expiry on budget
-   refusals; and the refusals in Q3.
+   `max_proof_bytes` (512 bytes per derived triple, tunable); `accept_caller_proofs`, default
+   refuse; and the refusals in Q3. No failure expiry: the kernel does not cache a budget
+   refusal (Q3 item 7).
 4. **B4. `at=`.** Required when the rule set uses `time:localTime`; otherwise pinned to the epoch.
 5. **B5. Faces.** `text/n3`; RDF faces through `urn:rdf:transrept`, refused when the answer holds
-   graph terms. The answer and the check report are skolemized; the proof is served as eyeron
-   wrote it (Q2).
+   graph terms. The answer and the check report are skolemized, keeping eyeron's witness
+   labels as the last segment so a reader can match them to the proof; the proof is served as
+   eyeron wrote it (Q2).
 6. **B6. Contract tests.** The prototype's tests, plus C2 (a cyclic proof), C7 (an irrelevant
    step) and C8 (a reused witness) forgeries, each asserting that its condition is among the
    FAILED conditions (`Checked::failed`, from the report's failures), never that the report
    text names it, because every report names all ten. A test that a proof with skolemized
    `pe:binding` nodes still checks, or a decision that proofs are never skolemized (Q2). A
-   deep-nesting test for graph sources and for proofs: 65 levels of nested lists or formulas,
-   parsed in a child process on a 2 MiB thread, must be a parse error (`InvalidArgument` on
-   `graph` or `proof`), not a stack overflow that takes the process down. Conformance through
+   deep-nesting test, in a child process on a 2 MiB thread, that must end in a refusal and not
+   a stack overflow that takes the process down: for rule sets and proofs (N3), 65 levels of
+   nested formulas or lists must be eyeron's parse error (`InvalidArgument` on `rule` or
+   `proof`); for graph sources (RDF), deeply nested lists and blank-node property lists must be
+   refused by the RDF parser or the input bounds (`graph`), since a graph never reaches
+   eyeron's N3 parser except as flat N-Triples. Conformance through
    `ikigai-conformance`; and a dependency test showing that a cut of the rule resource
    recomputes the answer, proof and check.
 7. **B7. wasm runtime.** A `wasm32 test` job running one prove-and-check under
@@ -397,7 +449,7 @@ When briefed (see Decisions), in this order:
 | D7 | N3 as RDF Surfaces, or eyemind's Logic Script | A consumer needs a language feature eyeron 0.9.4 lacks | 2027-06-30 |
 | D8 | The test-only prototype becomes the `n3` feature (B1) | A consumer brief is filed (ikigai-knowledge's current-citation check or an assurance invariant, Q5) | 2027-03-31 |
 | D9 | The CI feature job and the wasm32 runtime job (B1, B7) | B1 lands, by someone holding a token with the `workflow` scope | With B1; 2027-03-31 |
-| D10 | Checking a caller's proof on the request path | eyeron (or a fork) gives the checker a per-check budget, so proof bytes plus step and listing counts bound its time | 2027-03-31 |
+| D10 | Accepting callers' proofs by default (`accept_caller_proofs` on) | eyeron (or a fork) gives the checker a per-check budget, so proof bytes plus step and listing counts bound its time | 2027-03-31 |
 
 ## Decisions for Brian
 
@@ -407,7 +459,8 @@ When briefed (see Decisions), in this order:
 2. **Adopt a crate whose authors moved on?** Recommendation: yes, pinned at `=0.9.4`, because a
    proof needs a fixed contract more than an active one. Accept the fork in D6 as the exit.
 3. **Host-bound rules only.** Recommendation: yes. A request names a rule resource, and never
-   sends rule text, until D1's trigger. This is the decision that makes the bounds in Q3 hold.
+   sends rule text, until D1's trigger, and a graph source is RDF data, refused if it carries a
+   rule, a fuse or a query. This is the decision that makes the bounds in Q3 hold.
 4. **Where it lives.** Recommendation: a feature on ikigai-reason (`urn:reason:n3:*` beside
    `urn:reason:*`, sharing graph resolution and skolemization). The alternative, a new crate
    `ikigai-n3`, would keep eyeron's wasm exports out of hosts that take only OWL. With the
@@ -415,13 +468,22 @@ When briefed (see Decisions), in this order:
 5. **Word "checked" plainly.** Recommendation: the resources' descriptions and the report say
    "checked against these sources by eyeron 0.9.4's checker". They do not say "verified" or
    "independently proven" until D4.
+6. **Refuse callers' proofs unless the host accepts them.** An endpoint cannot tell whether
+   it is on a request path, so a host-set `accept_caller_proofs` decides, defaulting to
+   refuse. With it refused, `urn:reason:n3:check` takes one `proof=` value (the kernel's own
+   proof for the same arguments) and cannot answer `pe:invalid`; checking someone else's proof
+   needs a host that accepts them, or the checker run elsewhere. Recommendation: yes, refuse by
+   default. A forged certificate costs seconds to check within 22 KB (Q3 item 6), and the
+   kernel cannot cache an over-budget refusal to absorb it. Set `accept_caller_proofs` only on
+   hosts that run checks as jobs (an auditor's, a CI runner's), until D10.
 
 ## The prototype in this pull request
 
-- `crates/ikigai-reason/tests/n3/prototype.rs`: `prove` and `check`. `check` returns the
-  failed conditions from the report's failures. A module of the test, not of the crate; binds
+- `crates/ikigai-reason/tests/n3/prototype.rs`: `prove` and `check`, each taking rule sources
+  (N3) and graph sources (RDF, never N3) as separate arguments. `check` returns the failed
+  conditions from the report's failures. A module of the test, not of the crate; binds
   no resource; not an API.
-- `crates/ikigai-reason/tests/n3_spike.rs`: eleven contract and refusal tests, named above.
+- `crates/ikigai-reason/tests/n3_spike.rs`: thirteen contract and refusal tests, named above.
 - `crates/ikigai-reason/examples/n3_bounds.rs`: the run measurements in Q3, the proof bytes in
   Q1, and the forged-certificate check times in Q3.
 - `crates/ikigai-reason/Cargo.toml`: `eyeron = "=0.9.4"` as a dev-dependency with no default
@@ -440,5 +502,6 @@ When briefed (see Decisions), in this order:
 - This repository: `crates/ikigai-reason/src/lib.rs`, `crates/ikigai-reason/README.md`,
   `crates/ikigai-sparql/src/budget.rs`, `docs/design/sparql-service.md`.
 - ikigai-core `docs/design/role-templates.md` (keyed partitions); ikigai-core 0.5.17
-  `src/endpoint.rs` (`Invocation::failure_expires_in`); `docs/glossary.md`.
+  (tag `ikigai-core-v0.5.17`) `src/kernel.rs` (`cache_failure`, lines 4695-4727) and
+  `src/endpoint.rs` (`failure_expires_at`); `docs/glossary.md`.
 - W3C N3 Community Group, Notation3 Language: <https://w3c-cg.github.io/N3/spec/>.
