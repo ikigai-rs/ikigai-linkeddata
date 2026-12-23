@@ -68,7 +68,7 @@
 //!
 //! **And every answer is bounded in SIZE** (ledger #970): at most [`budget::DEFAULT_MAX_ROWS`]
 //! rows (solutions, or triples) and [`budget::DEFAULT_MAX_BYTES`] serialized bytes, counted
-//! while it is serialized and refused, never truncated, past either one. `ASK` is exempt. The
+//! during serialization (after conversion for JSON-LD) and refused past either limit. `ASK` is exempt. The
 //! host raises the bound, up to [`budget::AnswerBound::CEILING`], when it builds the space
 //! ([`space_with_bounds`], [`space_with_store_and_bounds`]); a request's `max_rows=` and
 //! `max_bytes=` can only lower it. Every bounding argument is read inline or refused
@@ -89,7 +89,9 @@ use ikigai_core::{
 };
 use ikigai_rdf::{canonical_triples, BlankNodeLabels};
 use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
-use oxigraph::model::{GraphName, GraphNameRef, NamedNodeRef, Quad, QuadRef, Term, Variable};
+use oxigraph::model::{
+    Dataset, GraphName, GraphNameRef, NamedNodeRef, Quad, QuadRef, Term, Variable,
+};
 use oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
 use oxigraph::sparql::{CancellationToken, QueryResults};
 use spargebra::SparqlParser;
@@ -1407,8 +1409,9 @@ fn stopped() -> Error {
 /// dataset, and a join can produce many rows between two touches.
 ///
 /// And counting the answer against `bound` as it is produced (ledger #970): the row past
-/// `bound.rows()` is refused before it is serialized, and every write goes through a
-/// [`budget::CappedWriter`] that refuses the one past `bound.bytes()`. Either way the answer is
+/// `bound.rows()` is refused before it is serialized. A [`budget::CappedWriter`] enforces
+/// `bound.bytes()` on writes. JSON-LD returns a complete string, so check its length before
+/// returning it. Either way an oversized answer is
 /// [`budget::too_large`] and nothing of it is returned. `ASK` is exempt: one boolean.
 ///
 /// With `stable` (the per-query store, whose answers are cacheable), a CONSTRUCT or DESCRIBE
@@ -1418,7 +1421,7 @@ fn stopped() -> Error {
 /// follows its hashing, which is fresh on every store. A SELECT's rows are left in the order the
 /// query produced: a query that wants an order says `ORDER BY`, and no sort here could repair a
 /// `LIMIT` that chose different rows. Without `stable` (a shared store, uncacheable) the graph
-/// streams as it is produced.
+/// streams as it is produced except for JSON-LD, which needs the entire dataset.
 fn serialize_results(
     results: QueryResults,
     as_type: Option<&str>,
@@ -1462,37 +1465,48 @@ fn serialize_results(
         }
         QueryResults::Graph(triples) => {
             let format = graph_format_or_default(as_type)?;
+            let triples = triples.enumerate().map(|(index, triple)| {
+                if token.is_cancelled() {
+                    return Err(stopped());
+                }
+                if index as u64 >= bound.rows() {
+                    return Err(budget::too_large(budget::Measure::Triples, bound.rows()));
+                }
+                triple.map_err(|e| Error::Endpoint(format!("query: {e}")))
+            });
+            let triples: Box<dyn Iterator<Item = Result<_>>> = if let Some(labels) = stable {
+                let held = triples.collect::<Result<Vec<_>>>()?;
+                Box::new(
+                    canonical_triples(held, |node| labels.is_issued(node))
+                        .into_iter()
+                        .map(Ok),
+                )
+            } else {
+                Box::new(triples)
+            };
+            let quads = triples.map(|triple| {
+                if token.is_cancelled() {
+                    return Err(stopped());
+                }
+                Ok(triple?.in_graph(GraphName::DefaultGraph))
+            });
+            if matches!(format, RdfFormat::JsonLd { .. }) {
+                let dataset = quads.collect::<Result<Dataset>>()?;
+                let json = ikigai_jsonld::from_rdf(&dataset)
+                    .map_err(|e| Error::Endpoint(format!("serialize: {e}")))?;
+                if token.is_cancelled() {
+                    return Err(stopped());
+                }
+                if json.len() as u64 > bound.bytes() {
+                    return Err(budget::too_large(budget::Measure::Bytes, bound.bytes()));
+                }
+                return Ok((format.media_type().to_string(), json.into_bytes()));
+            }
             let mut out = budget::CappedWriter::new(bound.bytes());
             let written = (|| {
                 let mut serializer = RdfSerializer::from_format(format).for_writer(&mut out);
-                let mut rows: u64 = 0;
-                let mut held = Vec::new();
-                for triple in triples {
-                    if token.is_cancelled() {
-                        return Err(stopped());
-                    }
-                    rows += 1;
-                    if rows > bound.rows() {
-                        return Err(budget::too_large(budget::Measure::Triples, bound.rows()));
-                    }
-                    let triple = triple.map_err(|e| Error::Endpoint(format!("query: {e}")))?;
-                    if stable.is_some() {
-                        held.push(triple);
-                    } else {
-                        serializer
-                            .serialize_quad(&triple.in_graph(GraphName::DefaultGraph))
-                            .map_err(io)?;
-                    }
-                }
-                if let Some(labels) = stable {
-                    for triple in canonical_triples(held, |node| labels.is_issued(node)) {
-                        if token.is_cancelled() {
-                            return Err(stopped());
-                        }
-                        serializer
-                            .serialize_quad(&triple.in_graph(GraphName::DefaultGraph))
-                            .map_err(io)?;
-                    }
+                for quad in quads {
+                    serializer.serialize_quad(&quad?).map_err(io)?;
                 }
                 serializer.finish().map_err(io)?;
                 Ok(())
@@ -1803,6 +1817,21 @@ mod tests {
             serialize_results(results, as_type, &token, budget::AnswerBound::DEFAULT, None)
                 .unwrap();
         (media, String::from_utf8(bytes).unwrap())
+    }
+
+    #[test]
+    fn jsonld_type_in_construct_uses_keyword() {
+        let (_, output) = run(
+            &[],
+            "CONSTRUCT { <urn:ada> a <urn:Person> } WHERE {}",
+            Some("application/ld+json"),
+        );
+        let nodes: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            nodes[0]["@type"],
+            serde_json::json!(["urn:Person"]),
+            "{output}"
+        );
     }
 
     #[test]

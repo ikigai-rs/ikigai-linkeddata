@@ -66,8 +66,9 @@
 //! number of ROWS (solutions for `SELECT`, triples for `CONSTRUCT` and `DESCRIBE`) and a
 //! number of serialized BYTES, for every form. `ASK` is exempt: its answer is one boolean.
 //!
-//! The bound is counted WHILE the answer is serialized, one row at a time and one write at a
-//! time ([`CappedWriter`]), and the serialization stops at the first row or byte past it. An
+//! Count rows as they arrive and bytes on each write ([`CappedWriter`]). JSON-LD conversion
+//! requires the complete dataset and returns a string, so the byte limit bounds the returned
+//! answer but cannot bound the memory used to construct that string. An
 //! answer over the bound is refused with [`Error::InvalidArgument`] on `query` ([`too_large`]),
 //! the kind the algebra bounds use, and no part of it leaves: a bound refuses, it never
 //! truncates.
@@ -271,8 +272,8 @@ pub const DEFAULT_MAX_ROWS: u64 = 100_000;
 /// Rows vary in width far more than in count, so rows alone do not bound memory: a
 /// three-variable `SELECT` row of small literals is about 275 bytes as SPARQL JSON results
 /// (measured: 1,000,000 rows, 274,760,059 bytes), and a row of long literals can be any size.
-/// At that width this bound binds first, at about 61,000 rows. Counted at every write the
-/// serializer makes, and the write past the bound is refused, never cut.
+/// At that width this bound binds first, at about 61,000 rows. Counted on each write or on the
+/// complete JSON-LD string. An oversized answer is refused in full.
 pub const DEFAULT_MAX_BYTES: u64 = 16 << 20;
 
 /// The most rows any host may allow an answer: **10,000,000**. A host asking for more when

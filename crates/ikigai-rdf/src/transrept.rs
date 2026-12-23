@@ -11,7 +11,7 @@ use ikigai_core::{
     Error, Exact, FailureClass, InputGroup, Invocation, Iri, ReprType, Representation, Result,
     Verb,
 };
-use oxrdf::{Graph, Quad, Triple};
+use oxrdf::{Dataset, Graph, Quad, Triple};
 use oxrdfio::{RdfFormat, RdfParser, RdfSerializer};
 use std::borrow::Cow;
 
@@ -757,6 +757,13 @@ fn convert(
         ),
     })?;
 
+    if matches!(to, RdfFormat::JsonLd { .. }) {
+        let dataset = quads.collect::<Result<Dataset>>()?;
+        let json = ikigai_jsonld::from_rdf(&dataset)
+            .map_err(|e| Error::Endpoint(format!("RDF serialize error: {e}")))?;
+        return Ok((to.media_type().to_string(), json.into_bytes()));
+    }
+
     let mut out = Vec::new();
     let mut serializer = RdfSerializer::from_format(to).for_writer(&mut out);
     for quad in quads {
@@ -1132,6 +1139,50 @@ mod tests {
     fn body(input: &str, as_type: &str) -> String {
         let (_, bytes) = transrept_bytes(input.as_bytes(), "content", as_type).unwrap();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn jsonld_type_uses_keyword_for_resources() {
+        let output = body(
+            "<http://example.org/ada> a <http://xmlns.com/foaf/0.1/Person> .",
+            "application/ld+json",
+        );
+        let nodes: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            nodes[0]["@type"],
+            serde_json::json!(["http://xmlns.com/foaf/0.1/Person"]),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn jsonld_type_compacts_with_a_prefix() {
+        let output = body(
+            "<http://example.org/ada> a <http://xmlns.com/foaf/0.1/Person> .",
+            "application/ld+json",
+        );
+        let kernel = Kernel::new(Arc::new(ikigai_jsonld::space()));
+        let context = br#"{"@context":{"foaf":"http://xmlns.com/foaf/0.1/"}}"#;
+        let request = Request::new(Verb::Source, Iri::parse("urn:jsonld:compact").unwrap())
+            .with_arg("content", ArgRef::Inline(output.into_bytes()))
+            .with_arg("context", ArgRef::Inline(context.to_vec()));
+        let rep = block_on(kernel.issue(request, &Capability::root())).unwrap();
+        let node: serde_json::Value = serde_json::from_slice(&rep.bytes).unwrap();
+        assert_eq!(node["@type"], "foaf:Person", "{node}");
+    }
+
+    #[test]
+    fn jsonld_type_literal_stays_a_property() {
+        let output = body(
+            r#"<http://example.org/ada> a "Person" ."#,
+            "application/ld+json",
+        );
+        let nodes: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            nodes[0]["http://www.w3.org/1999/02/22-rdf-syntax-ns#type"][0]["@value"],
+            "Person"
+        );
+        assert!(nodes[0].get("@type").is_none());
     }
 
     #[test]

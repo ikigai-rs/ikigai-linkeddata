@@ -462,3 +462,22 @@ fn measure_a_values_product() {
         ),
     }
 }
+
+#[test]
+fn jsonld_construct_respects_triple_and_byte_limits() {
+    let query = construct_product(2, 1);
+    let req = || {
+        request(
+            "construct",
+            &[("query", &query), ("as", "application/ld+json")],
+        )
+    };
+    let body = issue(&default_kernel(), req()).unwrap();
+    let bytes = body.len() as u64;
+    assert_eq!(issue(&bounded_kernel(2, bytes), req()).unwrap(), body);
+    assert_too_large(issue(&bounded_kernel(1, bytes), req()), "exceeds 1 triples");
+    assert_too_large(
+        issue(&bounded_kernel(2, bytes - 1), req()),
+        &format!("exceeds {} bytes", bytes - 1),
+    );
+}

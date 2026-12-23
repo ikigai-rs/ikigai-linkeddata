@@ -2,7 +2,7 @@
 name = "ikigai-rdf"
 # 0.6.1 adds the opt-in `sparql-algebra` feature: `algebra::repeatability_reasons`, the parsed-SPARQL
 # repeatability classifier (ledger #4417). Additive, so a patch on its own version line.
-version = "0.7.0"
+version = "0.7.1"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -15,6 +15,7 @@ categories = ["web-programming", "parser-implementations"]
 [dependencies]
 async-trait = "0.1"
 ikigai-core = { workspace = true }
+ikigai-jsonld = { workspace = true, optional = true }
 oxrdfio = { workspace = true, optional = true }
 oxrdf = { workspace = true, features = ["rdfc-10"] }
 # The XML reader oxrdfxml parses with, run over caller RDF/XML first to bound triple-term depth
@@ -35,7 +36,7 @@ default = ["transrept"]
 # Parsed-query classification without an evaluator or endpoint.
 sparql-algebra = ["dep:spargebra", "rdf-12"]
 # oxrdfio 0.2 bundles every syntax; none is needed by the standalone depth scans.
-transrept = ["dep:oxrdfio", "dep:futures-util", "rdfxml"]
+transrept = ["dep:ikigai-jsonld", "dep:oxrdfio", "dep:futures-util", "rdfxml"]
 # XML scanning can also be used without the full transreption parser graph.
 rdfxml = ["dep:quick-xml"]
 # RDF 1.2: the parsers accept triple terms (`<<( … )>>`), and `BlankNodeLabels` and
@@ -54,6 +55,8 @@ rdf-12 = ["oxrdf/rdf-12", "oxttl/rdf-12", "oxrdfio?/rdf-12"]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
+# The full crate, for the test that compacts a conversion's result.
+ikigai-jsonld = { workspace = true, features = ["processor"] }
 futures = "0.3"
 serde_json = "1"
 # RDF 1.2 ON in the tests, as it is in ikigai-cli: rudof enables `oxrdfio/rdf-12` there, and
