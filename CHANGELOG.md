@@ -1,5 +1,11 @@
 # Changelog
 
+## ikigai-rdf 0.7.1 and ikigai-sparql 0.7.2
+
+- JSON-LD output from RDF conversion and SPARQL CONSTRUCT and DESCRIBE now uses `@type` for resource-valued `rdf:type`. Consumers matching the full IRI `http://www.w3.org/1999/02/22-rdf-syntax-ns#type` should read `@type` for resources and keep using the full IRI for literals.
+- Deeply nested lists that previously serialized as JSON-LD are now refused when the resulting JSON exceeds 64 nested objects and arrays (`MAX_JSON_NESTING`). Flatten the list or choose another RDF format.
+- These are patch releases because the JSON-LD representation changes while the Rust APIs and persisted data stay the same. No migration is needed.
+
 ## ikigai-sparql 0.7.1
 
 - A query over `graph=` sources copies the loaded quads into the default graph straight from the quads it just loaded, instead of reading every quad back out of the store and decoding it (ledger #4673). A CONSTRUCT over 2,000 bookmarks takes about 34 ms instead of 38 ms, and over 11,000 about 196 ms instead of 213 ms. Answers are byte-for-byte the same. The slowdown from 0.3.x came from the set union of the sources in 0.5.0 (ledger #2715), not from oxigraph's `rdf-12` feature; see `docs/audits/sparql-construct-performance.md`.

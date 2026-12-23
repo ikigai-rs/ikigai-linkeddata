@@ -260,12 +260,18 @@ fn try_probe(door: &str, syntax: &str, n: usize) -> Result<String, String> {
         .to_string())
 }
 
-/// Whether `outcome` is the answer `syntax` at `door` should give: the graph, or, for an
-/// annotation (which the parser turns into RDF 1.2 triple terms) written as JSON-LD, the
-/// serializer's typed refusal, since oxjsonld 0.2 writes no RDF 1.2. A refusal is not an abort.
+/// Only JSON-LD refuses the deep collection and quoted triples. The child must
+/// survive and report the converter's specific refusal in both cases.
 fn answered(syntax: &str, door: &str, outcome: &str) -> bool {
-    if syntax == "annotation" && door == "transrept-jsonld" {
-        return outcome.contains("JSON-LD does not support RDF 1.2");
+    if door == "transrept-jsonld" {
+        let refusal = match syntax {
+            "collection" => Some(ikigai_jsonld::FromRdfError::NestingLimit),
+            "annotation" => Some(ikigai_jsonld::FromRdfError::UnsupportedTerm),
+            _ => None,
+        };
+        if let Some(error) = refusal {
+            return outcome.starts_with("err ") && outcome.ends_with(&error.to_string());
+        }
     }
     outcome.starts_with("ok ") && outcome.ends_with("subject true")
 }
@@ -323,4 +329,14 @@ fn every_shape_parses_at_a_small_depth() {
         };
         assert_eq!(triples, expected, "{syntax}: {nt}");
     }
+}
+
+#[test]
+fn a_collection_within_the_limit_converts_to_jsonld() {
+    let json = issue("transrept-jsonld", document("collection", 3)).unwrap();
+    let nodes: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        nodes[0]["urn:ex:p"][0]["@list"][0]["@list"][0]["@list"][0]["@id"],
+        "urn:ex:o"
+    );
 }

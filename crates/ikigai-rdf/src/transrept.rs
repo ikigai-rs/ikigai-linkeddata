@@ -11,7 +11,7 @@ use ikigai_core::{
     Error, Exact, FailureClass, InputGroup, Invocation, Iri, ReprType, Representation, Result,
     Verb,
 };
-use oxrdf::{Graph, Quad, Triple};
+use oxrdf::{Dataset, Graph, Quad, Triple};
 use oxrdfio::{RdfFormat, RdfParser, RdfSerializer};
 use std::borrow::Cow;
 
@@ -756,6 +756,13 @@ fn convert(
                  application/rdf+xml, application/ld+json, or text/html"
         ),
     })?;
+
+    if matches!(to, RdfFormat::JsonLd { .. }) {
+        let dataset = quads.collect::<Result<Dataset>>()?;
+        let json = ikigai_jsonld::from_rdf(&dataset)
+            .map_err(|e| Error::Endpoint(format!("RDF serialize error: {e}")))?;
+        return Ok((to.media_type().to_string(), json.into_bytes()));
+    }
 
     let mut out = Vec::new();
     let mut serializer = RdfSerializer::from_format(to).for_writer(&mut out);
