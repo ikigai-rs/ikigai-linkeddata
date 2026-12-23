@@ -1806,6 +1806,21 @@ mod tests {
     }
 
     #[test]
+    fn jsonld_type_in_construct_uses_keyword() {
+        let (_, output) = run(
+            &[],
+            "CONSTRUCT { <urn:ada> a <urn:Person> } WHERE {}",
+            Some("application/ld+json"),
+        );
+        let nodes: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            nodes[0]["@type"],
+            serde_json::json!(["urn:Person"]),
+            "{output}"
+        );
+    }
+
+    #[test]
     fn a_urn_subject_is_sniffed_as_turtle_not_rdfxml() {
         // A `graph=` source that arrives without a known RDF media type is sniffed here,
         // so the same `://` bug landed a `urn:`-named graph in the RDF/XML parser. Every

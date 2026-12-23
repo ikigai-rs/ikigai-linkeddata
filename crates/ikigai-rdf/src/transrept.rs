@@ -1135,6 +1135,50 @@ mod tests {
     }
 
     #[test]
+    fn jsonld_type_uses_keyword_for_resources() {
+        let output = body(
+            "<http://example.org/ada> a <http://xmlns.com/foaf/0.1/Person> .",
+            "application/ld+json",
+        );
+        let nodes: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            nodes[0]["@type"],
+            serde_json::json!(["http://xmlns.com/foaf/0.1/Person"]),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn jsonld_type_compacts_with_a_prefix() {
+        let output = body(
+            "<http://example.org/ada> a <http://xmlns.com/foaf/0.1/Person> .",
+            "application/ld+json",
+        );
+        let kernel = Kernel::new(Arc::new(ikigai_jsonld::space()));
+        let context = br#"{"@context":{"foaf":"http://xmlns.com/foaf/0.1/"}}"#;
+        let request = Request::new(Verb::Source, Iri::parse("urn:jsonld:compact").unwrap())
+            .with_arg("content", ArgRef::Inline(output.into_bytes()))
+            .with_arg("context", ArgRef::Inline(context.to_vec()));
+        let rep = block_on(kernel.issue(request, &Capability::root())).unwrap();
+        let node: serde_json::Value = serde_json::from_slice(&rep.bytes).unwrap();
+        assert_eq!(node["@type"], "foaf:Person", "{node}");
+    }
+
+    #[test]
+    fn jsonld_type_literal_stays_a_property() {
+        let output = body(
+            r#"<http://example.org/ada> a "Person" ."#,
+            "application/ld+json",
+        );
+        let nodes: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            nodes[0]["http://www.w3.org/1999/02/22-rdf-syntax-ns#type"][0]["@value"],
+            "Person"
+        );
+        assert!(nodes[0].get("@type").is_none());
+    }
+
+    #[test]
     fn turtle_to_ntriples_lists_each_triple() {
         let nt = body(TTL, "application/n-triples");
         // N-Triples is one fully-qualified triple per line.
