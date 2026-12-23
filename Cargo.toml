@@ -16,7 +16,8 @@ homepage = "https://github.com/ikigai-rs/ikigai-linkeddata"
 ikigai-core = "0.5.1"
 ikigai-vocab = "0.5.0"
 # First from-RDF release that preserves directional language strings.
-ikigai-jsonld = "0.6.2"
+# The converter alone (0.6.3): its default feature adds the json-ld crate, 51 crates to 138.
+ikigai-jsonld = { version = "0.6.3", default-features = false }
 # Oxigraph's pure-Rust RDF crates — no rocksdb, so they compile to wasm32 (the
 # browser transrepts/queries client-side). The full store is in-memory only.
 # RDFC-1.0 requires 0.3.2; the 0.3 caret permits only versions below 0.4.

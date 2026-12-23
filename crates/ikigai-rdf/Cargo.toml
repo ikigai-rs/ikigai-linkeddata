@@ -55,6 +55,8 @@ rdf-12 = ["oxrdf/rdf-12", "oxttl/rdf-12", "oxrdfio?/rdf-12"]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
+# The full crate, for the test that compacts a conversion's result.
+ikigai-jsonld = { workspace = true, features = ["processor"] }
 futures = "0.3"
 serde_json = "1"
 # RDF 1.2 ON in the tests, as it is in ikigai-cli: rudof enables `oxrdfio/rdf-12` there, and

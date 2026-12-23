@@ -4,6 +4,7 @@
 
 - JSON-LD output from RDF conversion and SPARQL CONSTRUCT and DESCRIBE now uses `@type` for resource-valued `rdf:type`. Consumers matching the full IRI `http://www.w3.org/1999/02/22-rdf-syntax-ns#type` should read `@type` for resources and keep using the full IRI for literals.
 - Deeply nested lists that previously serialized as JSON-LD are now refused when the resulting JSON exceeds 64 nested objects and arrays (`MAX_JSON_NESTING`). Flatten the list or choose another RDF format.
+- Writing JSON-LD takes about twice as long, because the whole graph is now converted at once: 90,000 triples take about 0.38 s instead of 0.19 s in a release build. A query's time budget cannot stop that step once it starts. The output is about the same size as before.
 - These are patch releases because the JSON-LD representation changes while the Rust APIs and persisted data stay the same. No migration is needed.
 
 ## ikigai-sparql 0.7.1
