@@ -46,6 +46,10 @@ results. Verification and gaps are recorded below:
 - The refusals for bounds (depth, size, answer size, time budget) name the argument or limit
   they apply to and the number, and the time-budget refusal says what to do: narrow the query, or
   ask the host for a larger budget.
+- The refusal of a JSON-LD context whose terms lead to one another too deeply names the argument
+  and the number (64, `MAX_JSON_LD_CONTEXT_DEPTH`), says which links count, and says what to do:
+  map those terms to full IRIs. The refusal of JSON-LD that is not well-formed JSON names the
+  argument and the byte where reading stopped, and says to correct the JSON.
 - Nothing is written in color; every answer is plain text or markup.
 
 ## How it is tested
@@ -64,6 +68,7 @@ conformance evidence.
 | Caption element, column headers, table body and complete escaping | Blocked | Source review of `to_html` and `esc` in `crates/ikigai-rdf/src/transrept.rs` finds these structures and escaping of `&`, `<`, `>`, but no dedicated assertions pin all of them. CI does not repeat that source review; no browser semantics check was run. |
 | Unknown output format refusal | Pass | `unknown_target_is_a_clean_error` in `crates/ikigai-rdf/src/transrept.rs` and `an_unknown_as_is_refused_not_substituted` in `crates/ikigai-sparql/src/lib.rs`, run by the command above. Checks the tested refusals, not every error or host presentation. |
 | Depth, size and time-budget refusals | Pass | `crates/ikigai-sparql/tests/sparql_nesting.rs`, `sparql_answer_size.rs`, `sparql_time_budget.rs` and unit tests in `src/budget.rs`, run by the command above. Cover tested argument/limit names, numbers and refusal behavior; `answer_refusals_preserve_consumer_clauses` and `refusals_do_not_expose_internal_ledger_numbers` pin remedies. Do not establish that every error is actionable. |
+| JSON-LD context chain and malformed JSON refusals | Pass | `crates/ikigai-rdf/tests/jsonld_context_chain.rs` (`every_shape_of_a_deep_chain_is_refused_at_transrept`, `bodies_that_are_not_json_are_refused_before_the_parse`) and `jsonld_context_chain.rs` in ikigai-html, ikigai-reason and ikigai-sparql, run by the command above. Assert the argument name (`content` or `graph`), `more than 64 deep`, the remedy `full IRIs`, and `not well-formed`; the malformed-JSON remedy wording is not pinned by a test. |
 | Missing transreptor refusal | Pass | `auto_errors_cleanly_when_no_transreptor_reaches_the_target` in `crates/ikigai-sniff/src/lib.rs`, run by the command above. Pins the missing-transreptor message for that request, not all dispatch errors. |
 | Plain-text update receipt | Pass | `update_reports_the_quad_delta_and_is_uncacheable` in `crates/ikigai-sparql/src/lib.rs`, run by the command above. Checks exact quad-delta receipts, not their presentation by a host. |
 | Plain-text sniff answer | Blocked | Sniff classification unit tests cover media-type selection, but `the_endpoint_reports_the_media_type` checks endpoint metadata, not the answer body. No dedicated check of its presentation was run. |
@@ -118,3 +123,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-li
 | 2026-10-31 | First version. |
 | 2026-11-07 | Removed internal work-item numbers from SPARQL refusals and moved remedies first. |
 | 2026-11-12 | Recorded test results and explicit blocked checks, with scope and tool versions. |
+| 2026-12-30 | Added the JSON-LD context chain and malformed JSON refusals and their test. |

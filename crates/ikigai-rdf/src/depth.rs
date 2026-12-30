@@ -87,6 +87,11 @@ pub const MAX_TURTLE_NESTING: usize = 64;
 /// so a node level is one or two JSON levels and the count stays a plain bracket count.
 pub const MAX_JSON_NESTING: usize = 64;
 
+/// How long a chain of term definitions caller JSON-LD contexts may make, each term leading to
+/// the next (see [`check_json_nesting`] for the rule): **64**, ikigai-jsonld's
+/// `MAX_CONTEXT_DEPENDENCY_DEPTH`.
+pub const MAX_JSON_LD_CONTEXT_DEPTH: usize = 64;
+
 /// The stack the JSON-LD parse is given on a thread of its own (native only): 16 MiB.
 ///
 /// A debug build spends ~64 KiB of stack per nested node object and a release one ~2 KiB, so a
@@ -98,10 +103,27 @@ pub const JSON_LD_STACK: usize = 16 << 20;
 /// Refuse caller JSON (here, JSON-LD) that nests objects and arrays deeper than
 /// [`MAX_JSON_NESTING`], without parsing it.
 ///
-/// One pass, no recursion, and it reads strings as JSON does: a string opens at a `"` outside
-/// one and closes at the next `"` not escaped by `\`, so a bracket inside a string is text.
-/// It counts the whole input, past the point where the parser would stop at an error, which is
-/// the safe direction (it can over-count, never hide a level the parser reads).
+/// It also refuses a JSON-LD context whose terms lead to one another more than
+/// [`MAX_JSON_LD_CONTEXT_DEPTH`] (64) deep, before the parse, as ikigai-jsonld already does,
+/// and JSON that is not well formed.
+///
+/// One pass, no recursion, in time close to linear in the body. It reads the JSON grammar as
+/// a parser that reads as it goes does: strings with their escapes decoded (so
+/// `"\u0040context"` is `@context`), numbers by their grammar alone (`1e999` is read past, not
+/// refused), and nothing but whitespace after the document. Any other text is refused, so no
+/// body this scan cannot read reaches the parser.
+///
+/// # The context rule
+///
+/// Within one context object (every `@context` value in the document, at any depth, except
+/// inside `@value`; an array of contexts is each of them), a term depends on another term of
+/// the same object when its definition names it: as its string mapping, as its `@id` (unless
+/// that is the term itself), `@type` or `@reverse`, or as the prefix before a colon in any of
+/// those or in the term itself (not `_:` or `prefix://`). A term with a scoped `@context`
+/// depends on every term that context defines. Every occurrence counts: a repeated `@context`
+/// adds a context, and a repeated term adds its definitions' dependencies to the same term.
+/// The longest chain of dependencies, a cycle counting as its size, must be at most
+/// [`MAX_JSON_LD_CONTEXT_DEPTH`] terms; a context of any number of independent terms passes.
 ///
 /// The bound alone does not make a debug build safe on a small thread (see the module notes):
 /// a host with its own JSON-LD door over oxjsonld should parse on a thread like
@@ -124,40 +146,7 @@ pub const JSON_LD_STACK: usize = 16 << 20;
 /// assert!(check_json_nesting(quoted.as_bytes(), "content").is_ok());
 /// ```
 pub fn check_json_nesting(bytes: &[u8], arg: &str) -> Result<()> {
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                // A string: ends at the first `"` a `\` does not escape. The loop leaves `i` on
-                // that quote, and the step below moves past it.
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > MAX_JSON_NESTING {
-                    return Err(Error::InvalidArgument {
-                        name: arg.to_string(),
-                        detail: format!(
-                            "this JSON-LD nests JSON objects and arrays deeper than \
-                             {MAX_JSON_NESTING} (MAX_JSON_NESTING): the JSON-LD expander recurses \
-                             once per nested node object, where a stack overflow aborts the whole \
-                             host, and re-reads a node's content once per level. Real JSON-LD \
-                             nests about 10 deep at most; flatten this one"
-                        ),
-                    });
-                }
-            }
-            // A closer with nothing open is a syntax error the parser stops at.
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
-    }
-    Ok(())
+    crate::json_scan::scan(bytes, arg)
 }
 
 /// Run `work`, a JSON-LD parse and what consumes it, on a thread of [`JSON_LD_STACK`], and wait
