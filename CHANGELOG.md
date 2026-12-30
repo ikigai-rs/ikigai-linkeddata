@@ -1,5 +1,19 @@
 # Changelog
 
+## ikigai-rdf 0.7.2, ikigai-html 0.7.1, ikigai-reason 0.7.1 and ikigai-sparql 0.7.3
+
+### Changed
+
+- A JSON-LD context whose terms lead to one another more than 64 deep is refused before the parse, as ikigai-jsonld already does. `ikigai_rdf::check_json_nesting` makes the check, so `urn:rdf:transrept`, `urn:transrept:auto`, `urn:iki:html:graph`, `urn:reason:*` and `urn:sparql:*` all refuse such a body as an invalid `content` or `graph` argument. A term leads to another through its mapping, `@id`, `@type`, `@reverse`, `@index`, the prefix before a colon, or a scoped context; the new constant `MAX_JSON_LD_CONTEXT_DEPTH` is 64. Every repeated `@context` and repeated term counts, and keys are read with their escapes decoded. A context of any number of terms that do not lead to one another still passes.
+- `check_json_nesting` now also refuses JSON-LD that is not well-formed JSON (text after the document, a missing comma, an unclosed string), naming the byte where it stops. These bodies were refused by the parser before; now the refusal comes first, as an invalid argument. A large number such as `1e999` is still read, not refused.
+- The check adds no dependency: it is the same one pass with no recursion, also without the `transrept` feature.
+- ikigai-html, ikigai-reason and ikigai-sparql require ikigai-rdf 0.7.2.
+- The `/ns/html` vocabulary names version 0.7.1. Its terms do not change.
+
+### Upgrade from older versions
+
+Nothing is stored, so there is nothing to migrate. Bodies now refused: JSON-LD whose context terms lead to one another more than 64 deep, and JSON-LD that is not well-formed JSON. Map such terms to full IRIs to shorten the chain, and correct the JSON.
+
 ## ikigai-rdf 0.7.1 and ikigai-sparql 0.7.2
 
 - JSON-LD output from RDF conversion and SPARQL CONSTRUCT and DESCRIBE now uses `@type` for resource-valued `rdf:type`. Consumers matching the full IRI `http://www.w3.org/1999/02/22-rdf-syntax-ns#type` should read `@type` for resources and keep using the full IRI for literals.
