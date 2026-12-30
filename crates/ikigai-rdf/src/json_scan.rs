@@ -57,8 +57,8 @@ struct Frame {
 #[derive(Default)]
 struct Ctx {
     terms: HashMap<String, usize>,
-    /// `(node, value, whole)`: `whole` is a mapping that may name a term outright; otherwise
-    /// only the prefix before a colon can.
+    /// `(node, value, whole)`: `whole` is a mapping that may name a term outright, or by its
+    /// prefix; otherwise only the prefix can (a term does not depend on itself).
     refs: Vec<(usize, String, bool)>,
 }
 
@@ -235,7 +235,7 @@ impl Graph {
             (Role::Context { parent }, false) => Role::Context { parent: *parent },
             (Role::Context { parent: scope }, true) => {
                 let key = parent.key.as_str();
-                if key.starts_with('@') {
+                if keyword_form(key) {
                     return Role::Ignore;
                 }
                 let ctx = parent.ctx.expect("a context object has a context");
@@ -277,17 +277,19 @@ impl Graph {
     /// A string value in `parent`.
     fn string_value(&mut self, parent: &Frame, value: String) {
         match (&parent.role, parent.object) {
-            (Role::Context { .. }, true) if !parent.key.starts_with('@') => {
+            (Role::Context { .. }, true) => {
                 self.term_prefix(parent);
                 if value != parent.key {
-                    let (ctx, node) = self.term(parent);
-                    self.contexts[ctx].refs.push((node, value, true));
+                    if let Some((ctx, node)) = self.term(parent) {
+                        self.contexts[ctx].refs.push((node, value, true));
+                    }
                 }
             }
             (Role::TermDef { node, ctx, term }, true) => {
                 let key = parent.key.as_str();
-                // `@id` equal to the term is not expanded; `@type` and `@reverse` still are.
-                if matches!(key, "@id" | "@type" | "@reverse") && !(key == "@id" && value == *term)
+                // `@id` equal to the term is not expanded; the others still are.
+                if matches!(key, "@id" | "@type" | "@reverse" | "@index")
+                    && !(key == "@id" && value == *term)
                 {
                     self.contexts[*ctx].refs.push((*node, value, true));
                 }
@@ -296,38 +298,32 @@ impl Graph {
         }
     }
 
-    /// The term `parent.key` names in the context object `parent`.
-    fn term(&self, parent: &Frame) -> (usize, usize) {
-        let ctx = parent.ctx.expect("a context object has a context");
-        (ctx, self.contexts[ctx].terms[parent.key.as_str()])
+    /// The term `parent.key` names in the context object `parent`; `None` for a keyword, which
+    /// [`Graph::role`] gave no node.
+    fn term(&self, parent: &Frame) -> Option<(usize, usize)> {
+        let ctx = parent.ctx?;
+        let node = *self.contexts[ctx].terms.get(parent.key.as_str())?;
+        Some((ctx, node))
     }
 
     fn term_prefix(&mut self, parent: &Frame) {
-        let (ctx, node) = self.term(parent);
-        self.contexts[ctx]
-            .refs
-            .push((node, parent.key.clone(), false));
+        if let Some((ctx, node)) = self.term(parent) {
+            self.contexts[ctx]
+                .refs
+                .push((node, parent.key.clone(), false));
+        }
     }
 
     /// A context object closed: every term in it is known, so its references resolve.
     fn resolve(&mut self, ctx: usize) {
         let Ctx { terms, refs } = std::mem::take(&mut self.contexts[ctx]);
         for (node, value, whole) in refs {
-            if whole {
-                if value.starts_with('@') {
-                    continue;
-                }
-                if let Some(&dependency) = terms.get(value.as_str()) {
-                    // An exact term mapping wins over its prefix.
+            // Every term the value could lead to is a dependency, whichever one wins: counting
+            // too many is the safe direction.
+            let exact = whole.then_some(value.as_str());
+            for name in exact.into_iter().chain(prefixes(&value)) {
+                if let Some(&dependency) = terms.get(name) {
                     self.edges[node].push(dependency);
-                    continue;
-                }
-            }
-            if let Some((prefix, suffix)) = value.split_once(':') {
-                if !prefix.is_empty() && prefix != "_" && !suffix.starts_with("//") {
-                    if let Some(&dependency) = terms.get(prefix) {
-                        self.edges[node].push(dependency);
-                    }
                 }
             }
         }
@@ -417,13 +413,34 @@ impl Graph {
     }
 }
 
+/// Whether a processor reads `text` as a keyword, defined or not: `@` and ASCII letters. Any
+/// other name is a term, `@1` too.
+fn keyword_form(text: &str) -> bool {
+    text.strip_prefix('@')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// The names a value's or a term's prefix may have: what is before the first colon, and, when
+/// that is empty (`:p:rest`), what is before the second.
+fn prefixes(text: &str) -> impl Iterator<Item = &str> {
+    let (first, rest) = text.split_once(':').unwrap_or(("", ""));
+    let second = match first {
+        "" => rest.split_once(':').map(|(second, _)| second),
+        _ => None,
+    };
+    [Some(first), second]
+        .into_iter()
+        .flatten()
+        .filter(|name| !name.is_empty())
+}
+
 fn too_deep(arg: &str) -> Error {
     Error::InvalidArgument {
         name: arg.to_string(),
         detail: format!(
             "this JSON-LD has a context whose terms lead to one another more than \
              {MAX_JSON_LD_CONTEXT_DEPTH} deep (MAX_JSON_LD_CONTEXT_DEPTH), counting `@id`, \
-             `@type`, `@reverse`, a prefix before a colon and scoped contexts. Map those terms \
+             `@type`, `@reverse`, `@index`, a prefix before a colon and scoped contexts. Map those terms \
              to full IRIs to shorten the chain"
         ),
     }

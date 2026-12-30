@@ -118,8 +118,10 @@ pub const JSON_LD_STACK: usize = 16 << 20;
 /// Within one context object (every `@context` value in the document, at any depth, except
 /// inside `@value`; an array of contexts is each of them), a term depends on another term of
 /// the same object when its definition names it: as its string mapping, as its `@id` (unless
-/// that is the term itself), `@type` or `@reverse`, or as the prefix before a colon in any of
-/// those or in the term itself (not `_:` or `prefix://`). A term with a scoped `@context`
+/// that is the term itself), `@type`, `@reverse` or `@index`, or as the prefix before a colon in
+/// any of those or in the term itself. Only `@` and letters is a keyword; any other name, `@1`
+/// too, is a term. The rule counts every term a name could lead to, so it may count one more
+/// than a processor visits, and never fewer. A term with a scoped `@context`
 /// depends on every term that context defines. Every occurrence counts: a repeated `@context`
 /// adds a context, and a repeated term adds its definitions' dependencies to the same term.
 /// The longest chain of dependencies, a cycle counting as its size, must be at most

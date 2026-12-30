@@ -21,6 +21,12 @@ pub const SHAPES: [&str; 11] = [
     "array",
 ];
 
+/// Further ways one term leads to the next. A link may take two terms here, so these are asked
+/// only far past the bound: a name such as `@1`, which is a term and no keyword; `@index`; a
+/// term with an empty first prefix; and a prefix before `//` in a term's own name.
+#[allow(dead_code)]
+pub const LINKS: [&str; 5] = ["at-name", "at-object", "index", "empty-prefix", "slashes"];
+
 /// The terms `t0` … `t{n-1}`, each leading to the next as `shape` says; the last maps to an IRI.
 fn chain(shape: &str, n: usize) -> String {
     (0..n)
@@ -33,6 +39,13 @@ fn chain(shape: &str, n: usize) -> String {
                 "id" => format!("\"t{i}\":{{\"@id\":\"t{next}:x\"}}"),
                 "type" => format!("\"t{i}\":{{\"@id\":\"urn:ex:t{i}\",\"@type\":\"t{next}\"}}"),
                 "reverse" => format!("\"t{i}\":{{\"@reverse\":\"t{next}\"}}"),
+                "at-name" => format!("\"@{i}\":\"@{next}:x\""),
+                "at-object" => format!("\"@{i}\":{{\"@id\":\"@{next}:x\"}}"),
+                "index" => format!(
+                    "\"t{i}\":{{\"@id\":\"urn:ex:t{i}\",\"@container\":\"@index\",\"@index\":\"t{next}\"}}"
+                ),
+                "empty-prefix" => format!("\"t{i}\":\":t{next}:x\",\":t{next}:x\":{{}}"),
+                "slashes" => format!("\"t{i}\":\"t{next}://x\",\"t{next}://x\":{{}}"),
                 _ => format!("\"t{i}\":\"t{next}:x\""),
             }
         })
@@ -46,7 +59,8 @@ fn chain(shape: &str, n: usize) -> String {
 pub fn body(shape: &str, n: usize) -> String {
     const DATA: &str = "\"@id\":\"urn:ex:s\",\"urn:ex:p\":\"o\"";
     match shape {
-        "string" | "id" | "type" | "reverse" => {
+        "string" | "id" | "type" | "reverse" | "at-name" | "at-object" | "index"
+        | "empty-prefix" | "slashes" => {
             format!("{{\"@context\":{{{}}},{DATA}}}", chain(shape, n))
         }
         // A term whose scoped context holds the rest of the chain.
@@ -153,7 +167,7 @@ pub fn probe(door: &str, shape: &str, n: usize) -> String {
 /// lives. 3,000 is well past the bound, 64.
 #[allow(dead_code)]
 pub fn assert_every_shape_refused(door: &str, arg: &str) {
-    for shape in SHAPES {
+    for shape in SHAPES.into_iter().chain(LINKS) {
         let outcome = probe(door, shape, 3000);
         assert!(
             outcome.starts_with(&format!("err invalid argument `{arg}`")),
