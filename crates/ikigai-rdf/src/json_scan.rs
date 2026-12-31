@@ -330,67 +330,17 @@ impl Graph {
     }
 
     // COPY: the traversal is ikigai-jsonld's `context_depth::Graph::check`
-    // (`src/context_depth.rs`, 0.6.3), which is private and reads a parsed value. Change both
-    // together.
+    // (`src/context_depth.rs`, 0.6.3), which is private and reads a parsed value, with its
+    // component walk moved out to `components` below. Change both together.
     fn check(&self, arg: &str) -> Result<()> {
-        // Iterative Tarjan: collapse cycles first, weighting each component by its size, an
-        // upper bound on a simple call path inside it.
-        let n = self.edges.len();
-        let mut index = vec![None; n];
-        let mut low = vec![0; n];
-        let mut pending = vec![false; n];
-        let mut component = vec![usize::MAX; n];
-        let mut members = Vec::new();
-        let mut components: Vec<Vec<usize>> = Vec::new();
-        let mut serial = 0;
-        for root in 0..n {
-            if index[root].is_some() {
-                continue;
-            }
-            index[root] = Some(serial);
-            low[root] = serial;
-            serial += 1;
-            members.push(root);
-            pending[root] = true;
-            let mut stack = vec![(root, 0)];
-            while let Some(&mut (node, ref mut next)) = stack.last_mut() {
-                if let Some(&child) = self.edges[node].get(*next) {
-                    *next += 1;
-                    if let Some(child_index) = index[child] {
-                        if pending[child] {
-                            low[node] = low[node].min(child_index);
-                        }
-                    } else {
-                        index[child] = Some(serial);
-                        low[child] = serial;
-                        serial += 1;
-                        members.push(child);
-                        pending[child] = true;
-                        stack.push((child, 0));
-                    }
-                } else {
-                    stack.pop();
-                    if let Some(&(parent, _)) = stack.last() {
-                        low[parent] = low[parent].min(low[node]);
-                    }
-                    if Some(low[node]) == index[node] {
-                        let mut group = Vec::new();
-                        loop {
-                            let member = members.pop().unwrap();
-                            pending[member] = false;
-                            component[member] = components.len();
-                            group.push(member);
-                            if member == node {
-                                break;
-                            }
-                        }
-                        if group.len() > MAX_JSON_LD_CONTEXT_DEPTH {
-                            return Err(too_deep(arg));
-                        }
-                        components.push(group);
-                    }
-                }
-            }
+        // Collapse cycles first, weighting each component by its size, an upper bound on a simple
+        // call path inside it.
+        let (components, component) = components(&self.edges);
+        if components
+            .iter()
+            .any(|group| group.len() > MAX_JSON_LD_CONTEXT_DEPTH)
+        {
+            return Err(too_deep(arg));
         }
         // Tarjan emits sinks first, so every dependency outside a component has its depth.
         let mut depths = vec![0; components.len()];
@@ -413,16 +363,76 @@ impl Graph {
     }
 }
 
+/// The strongly connected components of a graph, sinks first (every edge out of a component leads
+/// to an earlier one), and each node's component. Tarjan's algorithm with an explicit stack.
+pub(crate) fn components(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let n = edges.len();
+    let mut index = vec![None; n];
+    let mut low = vec![0; n];
+    let mut pending = vec![false; n];
+    let mut component = vec![usize::MAX; n];
+    let mut members = Vec::new();
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut serial = 0;
+    for root in 0..n {
+        if index[root].is_some() {
+            continue;
+        }
+        index[root] = Some(serial);
+        low[root] = serial;
+        serial += 1;
+        members.push(root);
+        pending[root] = true;
+        let mut stack = vec![(root, 0)];
+        while let Some(&mut (node, ref mut next)) = stack.last_mut() {
+            if let Some(&child) = edges[node].get(*next) {
+                *next += 1;
+                if let Some(child_index) = index[child] {
+                    if pending[child] {
+                        low[node] = low[node].min(child_index);
+                    }
+                } else {
+                    index[child] = Some(serial);
+                    low[child] = serial;
+                    serial += 1;
+                    members.push(child);
+                    pending[child] = true;
+                    stack.push((child, 0));
+                }
+            } else {
+                stack.pop();
+                if let Some(&(parent, _)) = stack.last() {
+                    low[parent] = low[parent].min(low[node]);
+                }
+                if Some(low[node]) == index[node] {
+                    let mut group = Vec::new();
+                    loop {
+                        let member = members.pop().unwrap();
+                        pending[member] = false;
+                        component[member] = components.len();
+                        group.push(member);
+                        if member == node {
+                            break;
+                        }
+                    }
+                    components.push(group);
+                }
+            }
+        }
+    }
+    (components, component)
+}
+
 /// Whether a processor reads `text` as a keyword, defined or not: `@` and ASCII letters. Any
 /// other name is a term, `@1` too.
-fn keyword_form(text: &str) -> bool {
+pub(crate) fn keyword_form(text: &str) -> bool {
     text.strip_prefix('@')
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
 /// The names a value's or a term's prefix may have: what is before the first colon, and, when
 /// that is empty (`:p:rest`), what is before the second.
-fn prefixes(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn prefixes(text: &str) -> impl Iterator<Item = &str> {
     let (first, rest) = text.split_once(':').unwrap_or(("", ""));
     let second = match first {
         "" => rest.split_once(':').map(|(second, _)| second),
@@ -448,7 +458,7 @@ fn too_deep(arg: &str) -> Error {
 
 /// The string opening at `bytes[at]` (a `"`), with its escapes decoded, and the index past its
 /// closing quote; `None` for a bad escape or no closing quote.
-fn string(bytes: &[u8], at: usize) -> Option<(String, usize)> {
+pub(crate) fn string(bytes: &[u8], at: usize) -> Option<(String, usize)> {
     let mut out = Vec::new();
     let mut i = at + 1;
     loop {

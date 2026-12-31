@@ -142,6 +142,42 @@ is about the stack, not time: oxrdfxml walks its whole stack of open elements on
 so striped RDF/XML costs the square of its depth (8,000 levels, 330 KB, in 1.8 s of a debug
 build).
 
+## Bounded size once parsed
+
+Prefixes, terms and bases write a name short, and the parser holds it in full. These bound what
+is held, at a maximum you choose; `DEFAULT_MAX_PARSED_BYTES` is 64 MiB:
+
+- `ParsedBytes` counts each quad or triple as the parser yields it: its names in full, and
+  `TRIPLE_COST` (256) bytes more.
+- `ParsedBytes::for_turtle` starts that count for Turtle and TriG, after it checks what the
+  prefixes, the base and the open brackets hold together. It reads the text once, before the
+  parse.
+- `check_json_ld_expansion` bounds JSON-LD from its text, before the parse. It is an estimate that
+  errs high.
+
+```rust
+use ikigai_rdf::{ParsedBytes, DEFAULT_MAX_PARSED_BYTES};
+
+let mut held = ParsedBytes::for_turtle(turtle, None, DEFAULT_MAX_PARSED_BYTES, "content")?;
+for triple in oxttl::TurtleParser::new().for_slice(turtle.as_bytes()) {
+    let triple = triple?;
+    held.add_triple(&triple)?;
+    // keep the triple
+}
+```
+
+`urn:rdf:transrept`, `urn:rdf:union` and `urn:rdf:diff` apply them. What holds its whole document
+may count 64 MiB, or 512 bytes for each byte of the document when that is more (1,024 for
+JSON-LD), so the bound grows with the document. JSON-LD that is almost all one-digit numbers or
+other very short values can still count more, and so can JSON-LD that applies a scoped `@context`
+to many values: it counts again for each one, about 2 to 3 KiB for each of its terms. Write such a
+document as Turtle, define those terms in the document's own context, or send several documents. A
+streamed conversion to N-Triples or N-Quads holds no graph, so only its prefixes, base and open
+brackets are bounded.
+
+RDF/XML is counted as its quads arrive, after `urn:rdf:transrept` checks what the entities of its
+DOCTYPE come to with every reference written out.
+
 ## Caching
 
 Transreption is a pure function of its input bytes, so its output is *as cacheable as its
