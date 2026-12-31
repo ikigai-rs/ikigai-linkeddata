@@ -3,7 +3,9 @@ name = "ikigai-rdf"
 # 0.6.1 adds the opt-in `sparql-algebra` feature: `algebra::repeatability_reasons`, the parsed-SPARQL
 # repeatability classifier (ledger #4417). Additive, so a patch on its own version line.
 # 0.7.2 refuses a JSON-LD context whose terms chain more than 64 deep in `check_json_nesting`.
-version = "0.7.2"
+# 0.7.3 adds `ParsedBytes` and `check_json_ld_expansion`, which bound what RDF holds once parsed.
+# Additive, so a patch.
+version = "0.7.3"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

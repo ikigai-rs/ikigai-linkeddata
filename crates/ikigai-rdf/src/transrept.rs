@@ -1,10 +1,11 @@
-use crate::depth::TurtleNesting;
+use crate::held::TurtleNames;
 use crate::{
-    canonical_triples, check_json_nesting, check_rdfxml_nesting, check_turtle_nesting, depth,
-    BlankNodeLabels,
+    canonical_triples, check_json_ld_expansion, check_rdfxml_nesting, depth, BlankNodeLabels,
+    ParsedBytes, DEFAULT_MAX_PARSED_BYTES,
 };
 
 use crate::turtle_family::TurtleFamilyParser;
+use crate::xml_held::check_entities;
 use futures_util::StreamExt;
 use ikigai_core::{
     space_iri, ArgRef, ArgSpec, Body, ByteStream, Bytes, Description, Endpoint, EndpointSpace,
@@ -23,6 +24,20 @@ const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 /// The XSD `anyURI` datatype IRI — the `class` of `urn:rdf:transrept`'s `src=`, one IRI.
 const XSD_ANY_URI: &str = "http://www.w3.org/2001/XMLSchema#anyURI";
 
+/// The most a conversion that holds its whole document (or its whole answer) may count once
+/// parsed: [`DEFAULT_MAX_PARSED_BYTES`], or `per_byte` times the document when that is more, so
+/// that a large document of ordinary density is converted.
+fn max_held(document: usize, per_byte: usize) -> usize {
+    DEFAULT_MAX_PARSED_BYTES.max(document.saturating_mul(per_byte))
+}
+
+/// [`max_held`]'s `per_byte` for every syntax but JSON-LD.
+const HELD_PER_BYTE: usize = 512;
+
+/// [`max_held`]'s `per_byte` for JSON-LD, whose count is made from the text and errs high. A
+/// document of very short values alone can count more for each of its bytes, and is refused.
+const JSON_LD_HELD_PER_BYTE: usize = 1024;
+
 /// The space binding `urn:rdf:transrept`. Mount it in any kernel (the CLI's embedded
 /// space, the in-browser kernel) to give it RDF content negotiation.
 /// Parse Turtle into an [`oxrdf::Graph`] — a triple SET, so union is `extend`
@@ -37,10 +52,12 @@ const XSD_ANY_URI: &str = "http://www.w3.org/2001/XMLSchema#anyURI";
 /// both of an operation's documents keeps a label the two documents share naming one node, as
 /// the parser's own labels did.
 fn parse_graph(turtle: &str, who: &str, arg: &str, labels: &mut BlankNodeLabels) -> Result<Graph> {
-    check_turtle_nesting(turtle, arg)?;
+    ParsedBytes::for_turtle(turtle, None, DEFAULT_MAX_PARSED_BYTES, arg)?;
+    let mut held = ParsedBytes::new(max_held(turtle.len(), HELD_PER_BYTE));
     let mut graph = Graph::default();
     for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(turtle.as_bytes()) {
         let quad = quad.map_err(|e| Error::Endpoint(format!("{who}: RDF parse error: {e}")))?;
+        held.add_quad(&quad)?;
         graph.insert(&labels.triple(quad.into()));
     }
     Ok(graph)
@@ -559,9 +576,11 @@ impl Sniffed {
 }
 
 /// Turtle-family RDF read from `input` and written as `to` (N-Triples or N-Quads) AS IT IS READ: every
-/// chunk is scanned for nesting ([`TurtleNesting`], refused past [`MAX_TURTLE_NESTING`]
-/// before the parser sees a byte of it), handed to oxttl's push parser, and answered as the
-/// lines of the statements it completed. The same parser, the same blank-node labels and the
+/// chunk is scanned for nesting (refused past [`MAX_TURTLE_NESTING`]) and for what the parser
+/// keeps between triples ([`TurtleNames`], refused past [`DEFAULT_MAX_PARSED_BYTES`]) before the
+/// parser sees a byte of it, handed to oxttl's push parser, and answered as the lines of the
+/// statements it completed, in as many pieces as it takes. The document's triples are never
+/// counted together: nothing here holds them together, so a graph of any size streams. The same parser, the same blank-node labels and the
 /// same serializer as [`convert`], so the stream, collected, is the bytes path's answer. A
 /// parse error or a refusal ends the stream as an error item, never a clean end.
 ///
@@ -574,14 +593,14 @@ fn turtle_lines(
 ) -> ByteStream {
     struct Lines {
         input: ByteStream,
-        scan: TurtleNesting<'static>,
+        scan: TurtleNames<'static>,
         parser: TurtleFamilyParser,
         labels: BlankNodeLabels,
         to: RdfFormat,
         ended: bool,
     }
     impl Lines {
-        /// The lines of every statement the parser has completed.
+        /// The lines of the next statements the parser has completed; none when it needs input.
         fn drain(&mut self) -> Result<Vec<u8>> {
             let mut out = Vec::new();
             let mut serializer = RdfSerializer::from_format(self.to).for_writer(&mut out);
@@ -603,7 +622,7 @@ fn turtle_lines(
     };
     let lines = Lines {
         input,
-        scan: TurtleNesting::new(arg),
+        scan: TurtleNames::new(base.as_deref(), DEFAULT_MAX_PARSED_BYTES, arg),
         parser,
         labels: BlankNodeLabels::new(),
         to,
@@ -612,7 +631,14 @@ fn turtle_lines(
     Box::pin(futures_util::stream::try_unfold(
         lines,
         |mut lines| async move {
-            while !lines.ended {
+            loop {
+                let out = lines.drain()?;
+                if !out.is_empty() {
+                    return Ok(Some((Bytes::from(out), lines)));
+                }
+                if lines.ended {
+                    return Ok(None);
+                }
                 match lines.input.next().await {
                     Some(chunk) => {
                         let chunk = chunk?;
@@ -624,12 +650,7 @@ fn turtle_lines(
                         lines.ended = true;
                     }
                 }
-                let out = lines.drain()?;
-                if !out.is_empty() {
-                    return Ok(Some((Bytes::from(out), lines)));
-                }
             }
-            Ok(None)
         },
     ))
 }
@@ -697,24 +718,44 @@ fn transrept_document(
     // oxttl reads (ledger #992); JSON depth for JSON-LD, which carries no triple terms but whose
     // expander recurses once per nested node object, so it also parses on a sized thread
     // (ledger #1038, see `depth`).
-    match from {
-        RdfFormat::RdfXml => check_rdfxml_nesting(input, arg)?,
-        RdfFormat::JsonLd { .. } => {
-            check_json_nesting(input, arg)?;
-            return depth::on_json_ld_stack(|| convert(input, from, as_type, base));
+    //
+    // And bound what the parse holds (`max_held`): JSON-LD's from its text; the others' as the
+    // quads arrive, after what Turtle's prefixes and open brackets keep between them.
+    let max = max_held(input.len(), HELD_PER_BYTE);
+    let held = match from {
+        RdfFormat::RdfXml => {
+            check_rdfxml_nesting(input, arg)?;
+            check_entities(&String::from_utf8_lossy(input), max, arg)?;
+            ParsedBytes::new(max)
         }
-        _ => check_turtle_nesting(&String::from_utf8_lossy(input), arg)?,
-    }
-    convert(input, from, as_type, base)
+        RdfFormat::JsonLd { .. } => {
+            let max = max_held(input.len(), JSON_LD_HELD_PER_BYTE);
+            check_json_ld_expansion(input, base, max, arg)?;
+            let held = ParsedBytes::new(max);
+            return depth::on_json_ld_stack(|| convert(input, from, as_type, base, held));
+        }
+        _ => {
+            ParsedBytes::for_turtle(
+                &String::from_utf8_lossy(input),
+                base,
+                DEFAULT_MAX_PARSED_BYTES,
+                arg,
+            )?;
+            ParsedBytes::new(max)
+        }
+    };
+    convert(input, from, as_type, base, held)
 }
 
 /// Parse `input` as `from` and serialize it as `as_type`: the half of [`transrept_bytes`] after
-/// the bounds, run on the JSON-LD thread when `from` is JSON-LD.
+/// the bounds on its text, run on the JSON-LD thread when `from` is JSON-LD. `held` counts the
+/// quads: the answer holds each one's names in full, whatever the target.
 fn convert(
     input: &[u8],
     from: RdfFormat,
     as_type: &str,
     base: Option<&str>,
+    mut held: ParsedBytes,
 ) -> Result<(String, Vec<u8>)> {
     // Transreption streams, so its order is the document's and needs no sorting; but the
     // parser labels anonymous nodes at random, so every face relabels them in document order
@@ -740,7 +781,11 @@ fn convert(
                 .map(|quad| quad.map_err(|e| Error::Endpoint(format!("RDF parse error: {e}")))),
         )
     };
-    let quads = parsed.map(move |quad| quad.map(|quad| labels.quad(quad)));
+    let quads = parsed.map(move |quad| {
+        let quad = quad?;
+        held.add_quad(&quad)?;
+        Ok(labels.quad(quad))
+    });
 
     // The human view: a subject/predicate/object table over the parsed triples.
     if media_base(as_type) == "text/html" {

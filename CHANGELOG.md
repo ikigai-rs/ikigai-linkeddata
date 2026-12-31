@@ -1,5 +1,24 @@
 # Changelog
 
+## ikigai-rdf 0.7.3
+
+### Added
+
+- `ParsedBytes` counts what RDF holds once it is parsed and refuses past a maximum the caller chooses. Feed it each quad or triple as the parser yields it: it counts every name in full, those inside triple terms too, and `TRIPLE_COST` (256) bytes per triple. `ParsedBytes::for_turtle` first checks what a Turtle or TriG document's prefixes, base and open brackets hold together, without parsing it, and starts the count there. A prefix declared again replaces itself, so many documents one after another hold their prefixes once.
+- `check_json_ld_expansion` bounds what a JSON-LD document holds once it is expanded, from its text and before the parse. It applies `check_json_nesting` first. The count is an estimate that errs high: a scoped `@context` counts again for each value it applies to, about 2 to 3 KiB for each of its terms.
+- `DEFAULT_MAX_PARSED_BYTES` (64 MiB) is the maximum to give either when nothing else suggests one.
+- All of these work with `default-features = false`, and each refusal is an `Error::OverBudget` that names the limit and says what to change.
+
+### Changed
+
+- `urn:rdf:transrept`, `urn:rdf:union` and `urn:rdf:diff` apply these bounds. A conversion that holds its whole document may count 64 MiB, or 512 bytes for each byte of the document when that is more (1,024 for JSON-LD). The prefixes, base and open brackets of Turtle may count 64 MiB in any conversion. A streamed conversion to N-Triples or N-Quads holds no graph, so its triples are not counted together and a graph of any size still streams.
+- `urn:rdf:transrept` refuses RDF/XML whose DOCTYPE entities, every reference to one written out, come to more than that maximum.
+- A streamed conversion answers in pieces of about 1 MiB, however large the chunks of its input are. The bytes are the same.
+
+### Upgrade from older versions
+
+Nothing is stored, so there is nothing to migrate. A document past these bounds is now refused as over budget: shorten the IRIs its prefixes, terms, `@vocab` or `@base` stand for, split it, or convert it to N-Triples or N-Quads as a stream.
+
 ## ikigai-rdf 0.7.2, ikigai-html 0.7.1, ikigai-reason 0.7.1 and ikigai-sparql 0.7.3
 
 ### Changed

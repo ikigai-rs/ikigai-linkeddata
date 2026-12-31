@@ -252,7 +252,7 @@ pub(crate) struct TurtleNesting<'a> {
 
 /// Where [`TurtleNesting`] is, between two bytes.
 #[derive(Clone, Copy)]
-enum Lexing {
+pub(crate) enum Lexing {
     /// Code: outside every string, IRI and comment.
     Code,
     /// Code, after one `<`: the next byte decides `<<` or an IRI.
@@ -275,7 +275,7 @@ enum Lexing {
 
 /// The state an escaped byte returns to.
 #[derive(Clone, Copy)]
-enum Inside {
+pub(crate) enum Inside {
     Code,
     Short(u8),
     Long(u8),
@@ -301,7 +301,12 @@ impl<'a> TurtleNesting<'a> {
         Ok(())
     }
 
-    fn step(&mut self, b: u8) -> Result<()> {
+    /// Where the scan is, for [`crate::held::TurtleNames`], which reads the text through it.
+    pub(crate) fn state(&self) -> Lexing {
+        self.state
+    }
+
+    pub(crate) fn step(&mut self, b: u8) -> Result<()> {
         self.state = match self.state {
             Lexing::Code => return self.code(b),
             Lexing::Lt if b == b'<' => {

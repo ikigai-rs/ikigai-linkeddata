@@ -23,7 +23,8 @@
 //! ```
 //!
 //! The default `transrept` feature provides `space()` and all formats. With
-//! `default-features = false`, Turtle/JSON depth scans, canonicalization and
+//! `default-features = false`, Turtle/JSON depth scans, the bounds on what RDF holds once parsed
+//! ([`ParsedBytes`], [`check_json_ld_expansion`]), canonicalization and
 //! [`subclass_axioms`] remain available without oxrdfio. The `rdfxml` feature adds
 //! `check_rdfxml_nesting` and quick-xml independently of transreption. The optional
 //! `sparql-algebra` feature classifies parsed queries without an evaluator.
@@ -34,6 +35,8 @@
 pub mod algebra;
 mod canonical;
 mod depth;
+mod held;
+mod json_held;
 mod json_scan;
 mod rdfc;
 pub use canonical::{canonical_triples, BlankNodeLabels};
@@ -41,6 +44,8 @@ pub use depth::{
     check_json_nesting, check_turtle_nesting, JSON_LD_STACK, MAX_JSON_LD_CONTEXT_DEPTH,
     MAX_JSON_NESTING, MAX_TURTLE_NESTING,
 };
+pub use held::{ParsedBytes, DEFAULT_MAX_PARSED_BYTES, TRIPLE_COST};
+pub use json_held::check_json_ld_expansion;
 pub use rdfc::canonicalize_dataset;
 
 #[cfg(feature = "rdfxml")]
@@ -52,6 +57,8 @@ mod serialize;
 mod transrept;
 #[cfg(feature = "transrept")]
 mod turtle_family;
+#[cfg(feature = "transrept")]
+mod xml_held;
 #[cfg(feature = "transrept")]
 pub use serialize::serialize_turtle;
 #[cfg(feature = "transrept")]
