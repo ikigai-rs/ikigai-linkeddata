@@ -725,10 +725,6 @@ impl Endpoint for SparqlEndpoint {
             answer,
             Some(&labels),
         );
-        // A refusal by size is as cacheable as the answer would have been, and costs as much:
-        // it is cached until a source's thread is cut, for at most `TOO_LARGE_EXPIRY` (ledger
-        // #2681). The shared store above states none: nothing would cut it.
-        budget::expire_too_large(inv, &answered);
         let (media, bytes) = answered?;
         Ok(Representation::new(utf8_repr(&media), bytes).cacheable())
     }
@@ -2673,6 +2669,7 @@ mod tests {
                 matches!(err, Error::Denied(_)),
                 "a missing capability must be Denied, not a generic endpoint error: {err:?}"
             );
+            assert!(!matches!(err, Error::OverBudget { .. }));
             assert!(
                 !err.is_transient(),
                 "a denial is PERMANENT — retrying the same request must never be advised"
@@ -3183,11 +3180,7 @@ mod tests {
         }
     }
 
-    /// A refusal by SIZE over a per-query dataset states a failure expiry (ledger #2681), so
-    /// the kernel serves it again instead of recomputing it: a full-river SELECT refused at the
-    /// 16 MiB bound cost 5.8 s on EVERY read before this (scale round 2026-10-30, F2). The
-    /// cached refusal hangs from the `graph=` sources' threads, so a cut of one drops it, and it
-    /// is served for at most [`budget::TOO_LARGE_EXPIRY`].
+    /// Core does not cache `OverBudget` failures, even for per-query datasets.
     mod failure_expiry {
         use super::super::*;
         use futures::executor::block_on;
@@ -3287,46 +3280,15 @@ mod tests {
         }
 
         #[test]
-        fn a_refusal_by_size_is_served_again_until_a_cut_or_its_expiry() {
+        fn a_refusal_by_size_is_not_cached() {
             let calls = Arc::new(AtomicUsize::new(0));
             let clock = Arc::new(Moving(AtomicU64::new(1_000)));
             let kernel = kernel(None, &calls, &clock);
             assert_too_large(select(&kernel, &RIVER));
             assert_too_large(select(&kernel, &RIVER));
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                1,
-                "the second read recomputed"
-            );
-
-            // A cut of the `graph=` source's thread drops the cached refusal.
-            kernel.cut("urn:test:river");
-            assert_too_large(select(&kernel, &RIVER));
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                2,
-                "the cut did not drop the refusal"
-            );
-            assert_too_large(select(&kernel, &RIVER));
             assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-            // Bounded: just inside the expiry it is still served, at it it recomputes.
-            let expiry = budget::TOO_LARGE_EXPIRY.as_millis() as u64;
-            clock.0.fetch_add(expiry - 1, Ordering::SeqCst);
-            assert_too_large(select(&kernel, &RIVER));
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
-            clock.0.fetch_add(1, Ordering::SeqCst);
-            assert_too_large(select(&kernel, &RIVER));
-            assert_eq!(calls.load(Ordering::SeqCst), 3, "served past its expiry");
-
-            // The bound is in the key: a request that allows the rows is answered.
             let rows = [RIVER[0], RIVER[1], ("max_rows", "3")];
             assert!(select(&kernel, &rows).is_ok());
-            // The byte bound's refusal is cached the same way.
-            let bytes = [RIVER[0], RIVER[1], ("max_bytes", "64")];
-            assert_too_large(select(&kernel, &bytes));
-            assert_too_large(select(&kernel, &bytes));
-            assert_eq!(calls.load(Ordering::SeqCst), 5);
         }
 
         /// A shared store's writes through its raw handle cut no thread, so nothing could drop

@@ -81,7 +81,7 @@ fn lines(body: &[u8]) -> usize {
     body.iter().filter(|b| **b == b'\n').count()
 }
 
-/// The refusal an over-bound answer must be: `InvalidArgument` on `query`, naming the bound.
+/// The refusal an over-bound answer must be: `OverBudget`, naming the bound.
 fn assert_too_large(outcome: ikigai_core::Result<Vec<u8>>, says: &str) {
     match outcome {
         Ok(body) => panic!(
@@ -89,14 +89,13 @@ fn assert_too_large(outcome: ikigai_core::Result<Vec<u8>>, says: &str) {
             body.len(),
             lines(&body)
         ),
-        Err(Error::InvalidArgument { name, detail }) => {
-            assert_eq!(name, "query", "{detail}");
+        Err(Error::OverBudget { detail }) => {
             assert!(detail.starts_with("Add LIMIT"), "{detail}");
             assert!(!detail.contains("ledger #"), "{detail}");
             assert!(detail.contains(says), "{detail}");
             assert!(detail.contains("refused, not truncated"), "{detail}");
         }
-        Err(other) => panic!("expected InvalidArgument on `query`, got {other:?}"),
+        Err(other) => panic!("expected OverBudget, got {other:?}"),
     }
 }
 
@@ -480,4 +479,15 @@ fn jsonld_construct_respects_triple_and_byte_limits() {
         issue(&bounded_kernel(2, bytes - 1), req()),
         &format!("exceeds {} bytes", bytes - 1),
     );
+}
+
+#[test]
+fn syntax_error_is_not_over_budget() {
+    let err = issue(
+        &default_kernel(),
+        request("select", &[("query", "SELECT WHERE {")]),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Endpoint(_)), "{err:?}");
+    assert!(!matches!(err, Error::OverBudget { .. }));
 }
