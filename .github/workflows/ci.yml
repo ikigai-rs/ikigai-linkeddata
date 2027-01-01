@@ -16,4 +16,5 @@ jobs:
       # `rdf-12` (ikigai-rdf and ikigai-sparql both declare it) compiles the relabeling inside
       # RDF 1.2 triple terms and the tests behind `#[cfg(feature = "rdf-12")]` (ledger #1575):
       # without this job nothing builds that path (field guide 9c).
-      features: http-client-probe rdf-12
+      # `jelly` builds ikigai-rdf's Jelly codec, alone and with the RDF 1.2 terms (ledger #5055).
+      features: http-client-probe rdf-12 jelly jelly,rdf-12
