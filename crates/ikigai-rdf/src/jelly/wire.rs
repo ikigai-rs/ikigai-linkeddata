@@ -1,7 +1,7 @@
 //! Delimited frames, read incrementally with bounded length prefixes, and a preflight that walks
 //! a frame's protobuf without recursion before prost decodes it.
 
-use super::{malformed, over, MAX_DECODED_FRAME_BYTES, MAX_PROTOBUF_NESTING};
+use super::{malformed, over, MAX_PROTOBUF_NESTING};
 use crate::MAX_TURTLE_NESTING;
 use ikigai_core::Result;
 
@@ -69,8 +69,9 @@ impl FrameReader {
                     if len > cap {
                         return Err(over(format!(
                             "declares a frame of {len} bytes, more than the {cap} allowed here \
-                             (MAX_FRAME_BYTES, or the host's frame limit). Write smaller frames, \
-                             or ask the host for a larger limit"
+                             (JellyLimits::frame_bytes, by default MAX_FRAME_BYTES). Write \
+                             smaller frames, or ask the host for a larger \
+                             JellyLimits::frame_bytes"
                         )));
                     }
                     self.need = Some(len);
@@ -161,7 +162,7 @@ fn varint(bytes: &[u8], pos: &mut usize, arg: &str) -> Result<u64> {
 /// Walk one frame's protobuf without recursion and without decoding it, and refuse it before
 /// prost runs if it nests messages deeper than [`MAX_PROTOBUF_NESTING`], nests triple terms
 /// deeper than [`MAX_TURTLE_NESTING`], would have prost allocate more than
-/// [`MAX_DECODED_FRAME_BYTES`], uses protobuf groups, or carries a row of the Jelly 1.0/1.1 row
+/// `max` (see [`super::MAX_DECODED_FRAME_BYTES`]), uses protobuf groups, or carries a row of the Jelly 1.0/1.1 row
 /// layout. Its time is linear in the frame and it allocates one small stack of at most
 /// [`MAX_PROTOBUF_NESTING`] entries.
 ///
@@ -169,7 +170,7 @@ fn varint(bytes: &[u8], pos: &mut usize, arg: &str) -> Result<u64> {
 ///
 /// `Error::InvalidArgument` naming `arg` for malformed protobuf or nesting too deep;
 /// `Error::Unsupported` for the row layout; `Error::OverBudget` past the allocation estimate.
-pub fn preflight_frame(frame: &[u8], arg: &str) -> Result<()> {
+pub(crate) fn preflight_frame(frame: &[u8], max: usize, arg: &str) -> Result<()> {
     // (kind, end offset, triple-term depth)
     let mut stack: Vec<(Kind, usize, usize)> = Vec::with_capacity(8);
     stack.push((Kind::Frame, frame.len(), 0));
@@ -243,9 +244,11 @@ pub fn preflight_frame(frame: &[u8], arg: &str) -> Result<()> {
                     cost = cost.saturating_add(child.cost());
                     stack.push((child, inner_end, terms));
                 } else {
-                    // A string, bytes, or packed scalars: at most four bytes kept per byte read.
+                    // Packed numbers keep at most four bytes (a u32) per byte read; a string or
+                    // bytes keeps its own length, and 24 for its place in a list.
+                    let packed = kind == Kind::Column && matches!(field, 2 | 3 | 4 | 6 | 8);
                     cost = cost
-                        .saturating_add(len.saturating_mul(4))
+                        .saturating_add(if packed { len.saturating_mul(4) } else { len })
                         .saturating_add(24);
                     pos = inner_end;
                 }
@@ -257,10 +260,12 @@ pub fn preflight_frame(frame: &[u8], arg: &str) -> Result<()> {
                 ))
             }
         }
-        if cost > MAX_DECODED_FRAME_BYTES {
+        if cost > max {
             return Err(over(format!(
-                "has a frame that would take more than {MAX_DECODED_FRAME_BYTES} bytes to \
-                 decode (MAX_DECODED_FRAME_BYTES). Write smaller frames"
+                "has a frame that would take more than {max} bytes to decode \
+                 (MAX_DECODED_FRAME_BYTES, or 16 times JellyLimits::frame_bytes when that is \
+                 more). Write smaller frames, or ask the host for a larger \
+                 JellyLimits::frame_bytes"
             )));
         }
         if pos > end {

@@ -5,11 +5,11 @@ use super::proto::{
     RdfStreamRow, RdfStreamType, RdfVersion,
 };
 use super::terms::{
-    check_encodable, decode_column, names_in, Budget, ColumnEncoder, Dictionaries,
-    DictionaryEncoder, Table,
+    check_encodable, decode_column, names_in, parsed_over, table_bytes, Budget, ColumnEncoder,
+    Dictionaries, DictionaryEncoder, Sink, Table,
 };
 use super::wire::{preflight_frame, FrameReader};
-use super::{malformed, over, unsupported, JellyLimits, MAX_FRAME_BYTES, MAX_ROW_COUNT};
+use super::{malformed, over, unsupported, JellyLimits, MAX_DICTIONARY_BYTES, MAX_ROW_COUNT};
 use crate::ParsedBytes;
 use ikigai_core::Result;
 #[cfg(feature = "rdf-12")]
@@ -22,6 +22,7 @@ const VERSION: u32 = 3;
 
 /// The physical type of a stream: a graph or a dataset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Physical {
     /// `PHYSICAL_STREAM_TYPE_TRIPLES`: statements of one graph.
     Triples,
@@ -40,6 +41,7 @@ impl Physical {
 
 /// Where a decoder stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Position {
     /// Between frames: the stream may have ended here, or been cut here. Only the transport
     /// can tell which.
@@ -50,10 +52,13 @@ pub enum Position {
         /// The frame bytes still missing, if known.
         missing: Option<usize>,
     },
+    /// The decoder refused the stream, and reads no more of it.
+    Refused,
 }
 
 /// What [`decode_jelly`] answers: every statement of a stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JellyDataset {
     /// Whether the stream was a graph or a dataset; `None` for a stream with no frames or only
     /// empty ones, which the specification reads as an empty graph.
@@ -74,8 +79,14 @@ struct Stream {
 /// Feed it the stream's bytes in chunks of any size; it answers the statements of each frame
 /// once that frame is complete and valid, never part of one. Statements answered from earlier
 /// frames are provisional: a later frame may still fail. Once it has failed it refuses
-/// everything after. Dropping it cancels the stream.
+/// everything after, and [`JellyDecoder::position`] says [`Position::Refused`]. Dropping it
+/// cancels the stream.
+///
+/// One call to [`JellyDecoder::feed`] answers all or nothing: when a chunk completes a good
+/// frame and then a bad one, the refusal is answered and the good frame's statements are lost
+/// with it. A caller that wants each good frame's statements feeds one frame's bytes at a time.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct JellyDecoder {
     limits: JellyLimits,
     arg: String,
@@ -117,9 +128,11 @@ impl JellyDecoder {
         self.budget.used()
     }
 
-    /// Where the decoder stands: between frames, or inside one.
+    /// Where the decoder stands: between frames, inside one, or refused.
     pub fn position(&self) -> Position {
-        if self.reader.at_boundary() {
+        if self.failed {
+            Position::Refused
+        } else if self.reader.at_boundary() {
             Position::AtFrameBoundary
         } else {
             Position::InsideFrame {
@@ -175,6 +188,7 @@ impl JellyDecoder {
         }
         match self.position() {
             Position::AtFrameBoundary => Ok(Position::AtFrameBoundary),
+            Position::Refused => unreachable!("a refused decoder answered above"),
             Position::InsideFrame { missing } => Err(malformed(
                 &self.arg,
                 match missing {
@@ -187,7 +201,7 @@ impl JellyDecoder {
 
     fn frame(&mut self, bytes: &[u8]) -> Result<Vec<Quad>> {
         let arg = &self.arg.clone();
-        preflight_frame(bytes, arg)?;
+        preflight_frame(bytes, self.limits.decoded_frame_bytes(), arg)?;
         let frame = RdfStreamFrame::decode(bytes)
             .map_err(|e| malformed(arg, format!("a frame is not valid protobuf: {e}")))?;
         self.frames += 1;
@@ -213,7 +227,14 @@ impl JellyDecoder {
                 "a column batch comes before any stream options",
             ));
         };
-        batch_quads(stream, batch, &mut self.budget, &mut self.held, arg)
+        batch_quads(
+            stream,
+            batch,
+            &mut self.budget,
+            &mut self.held,
+            self.limits.literal_bytes,
+            arg,
+        )
     }
 
     fn options(&mut self, o: RdfStreamOptions) -> Result<()> {
@@ -312,6 +333,7 @@ fn batch_quads(
     mut b: RdfColumnBatch,
     budget: &mut Budget,
     held: &mut ParsedBytes,
+    literal_bytes: usize,
     arg: &str,
 ) -> Result<Vec<Quad>> {
     let n = b.row_count;
@@ -324,9 +346,14 @@ fn batch_quads(
     stream.dict.apply(Table::Names, &mut b.names, arg)?;
     stream.dict.apply(Table::Prefixes, &mut b.prefixes, arg)?;
     stream.dict.apply(Table::Datatypes, &mut b.datatypes, arg)?;
-    // Namespace declarations are cosmetic: their IRIs are checked, then dropped.
+    // Namespace declarations are cosmetic: their IRIs are checked, then dropped. Each is counted
+    // as a term and its bytes as held, before its IRI is joined, so many of them are refused
+    // rather than checked one by one without end.
     let (mut prefix, mut name) = (0u32, 0u32);
+    let mut declared = Sink::new(held, literal_bytes);
     for ns in &b.namespaces {
+        budget.take(1)?;
+        declared.hold(ns.name.len())?;
         let iri = ns.value.unwrap_or_default();
         prefix = if iri.prefix_id == 0 {
             prefix
@@ -338,7 +365,7 @@ fn batch_quads(
         } else {
             iri.name_id
         };
-        stream.dict.iri(prefix, name, arg)?;
+        stream.dict.iri(prefix, name, &mut declared, arg)?;
     }
     if !b.message_lengths.is_empty() {
         return Err(malformed(arg, "a FLAT stream has message_lengths"));
@@ -349,6 +376,7 @@ fn batch_quads(
             "a stream of physical type TRIPLES has a graphs column",
         ));
     }
+    let mut sink = Sink::new(held, literal_bytes);
     let mut column = |c: Option<super::proto::RdfColumn>, name: &str, n: u32| {
         let c = c.unwrap_or_default();
         if n > 0
@@ -364,7 +392,7 @@ fn batch_quads(
                 format!("an unbound cell in the {name} column"),
             ));
         }
-        decode_column(c, n, &stream.dict, budget, arg)
+        decode_column(c, n, &stream.dict, budget, &mut sink, arg)
     };
     let subjects = column(b.subjects.take(), "subjects", n)?;
     let predicates = column(b.predicates.take(), "predicates", n)?;
@@ -373,6 +401,8 @@ fn batch_quads(
         Some(g) => Some(column(Some(g), "graphs", n)?),
         None => None,
     };
+    // The run values are dropped with this function; what they held stops counting then.
+    let values = sink.counted();
     let n = n as usize;
     let mut quads = Vec::new();
     for i in 0..n {
@@ -397,12 +427,13 @@ fn batch_quads(
         };
         let quad = QuadRef::new(subject, predicate, object, graph_name);
         // Counted before it is copied out: each name in full, however often a reference repeats it.
-        held.add_quad(quad)?;
+        held.add_quad(quad).map_err(|_| parsed_over(held.max()))?;
         if quads.capacity() == quads.len() {
             quads.reserve(quads.len().max(16).min(n - i));
         }
         quads.push(quad.into_owned());
     }
+    held.release(values);
     Ok(quads)
 }
 
@@ -417,7 +448,10 @@ fn misplaced(term: TermRef<'_>, column: &str, arg: &str) -> ikigai_core::Error {
         TermRef::NamedNode(_) => "an IRI",
         TermRef::BlankNode(_) => "a blank node",
         TermRef::Literal(_) => "a literal",
-        #[allow(unreachable_patterns)]
+        #[allow(
+            unreachable_patterns,
+            reason = "the triple-term variant exists only with rdf-12"
+        )]
         _ => "a triple term",
     };
     malformed(arg, format!("{kind} in the {column} column"))
@@ -432,8 +466,9 @@ fn misplaced(term: TermRef<'_>, column: &str, arg: &str) -> ikigai_core::Error {
 ///
 /// # Errors
 ///
-/// Any refusal of [`JellyDecoder::feed`] or [`JellyDecoder::finish`], or a stream with no
-/// stream options.
+/// Any refusal of [`JellyDecoder::feed`] or [`JellyDecoder::finish`]. A stream of frames with
+/// no statements needs no stream options: it is an empty graph. A column batch before any
+/// stream options is refused.
 pub fn decode_jelly(bytes: &[u8], limits: JellyLimits, arg: &str) -> Result<JellyDataset> {
     let mut decoder = JellyDecoder::new(limits, arg);
     let quads = decoder.feed(bytes)?;
@@ -457,10 +492,14 @@ const TERM_OVERHEAD: usize = 24;
 ///
 /// It writes no prefix table (each IRI is a whole name) and no repeated-value runs. Each chunk
 /// it answers is whole frames, each a length prefix and a frame of at most
-/// [`MAX_FRAME_BYTES`](super::MAX_FRAME_BYTES). The first carries the stream options.
+/// [`JellyLimits::frame_bytes`]. The first carries the stream options, and they are stated again
+/// whenever the tables would otherwise hold more than
+/// [`MAX_DICTIONARY_BYTES`](super::MAX_DICTIONARY_BYTES), which empties them.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct JellyEncoder {
     physical: Physical,
+    limits: JellyLimits,
     names: DictionaryEncoder,
     datatypes: DictionaryEncoder,
     columns: [ColumnEncoder; 4],
@@ -470,10 +509,19 @@ pub struct JellyEncoder {
 }
 
 impl JellyEncoder {
-    /// An encoder of a graph ([`Physical::Triples`]) or a dataset ([`Physical::Quads`]).
+    /// An encoder of a graph ([`Physical::Triples`]) or a dataset ([`Physical::Quads`]), with
+    /// the default limits.
     pub fn new(physical: Physical) -> Self {
+        Self::with_limits(physical, JellyLimits::default())
+    }
+
+    /// An encoder that writes nothing a [`JellyDecoder`] with `limits` would refuse for its
+    /// size: frames of at most [`JellyLimits::frame_bytes`], literals of at most
+    /// [`JellyLimits::literal_bytes`].
+    pub fn with_limits(physical: Physical, limits: JellyLimits) -> Self {
         JellyEncoder {
             physical,
+            limits,
             names: DictionaryEncoder::new(NAME_TABLE),
             datatypes: DictionaryEncoder::new(DATATYPE_TABLE),
             columns: Default::default(),
@@ -511,20 +559,22 @@ impl JellyEncoder {
                 GraphNameRef::BlankNode(n) => Some(n.into()),
             },
         ];
-        let (mut names, mut datatypes, mut size) = (0u32, 0u32, 0usize);
+        let (mut names, mut datatypes, mut size, mut table) = (0u32, 0u32, 0usize, 0usize);
         for term in terms.iter().flatten() {
             check_depth(*term)?;
-            check_encodable(*term)?;
+            check_encodable(*term, self.limits.literal_bytes)?;
             let (n, d) = names_in(*term);
             names = names.saturating_add(n);
             datatypes = datatypes.saturating_add(d);
             size = size.saturating_add(term_bytes(*term));
+            table = table.saturating_add(table_bytes(*term));
         }
-        let room = MAX_FRAME_BYTES / 2;
+        let room = self.limits.frame_bytes / 2;
         if size > room {
             return Err(over(format!(
                 "would have a statement of about {size} bytes, more than the {room} one frame \
-                 may carry (half of MAX_FRAME_BYTES). Shorten its terms"
+                 may carry (half of JellyLimits::frame_bytes). Shorten its terms, or choose a \
+                 larger JellyLimits::frame_bytes for both ends"
             )));
         }
         let mut out = Vec::new();
@@ -534,6 +584,14 @@ impl JellyEncoder {
             || datatypes > self.datatypes.room()
         {
             self.flush(&mut out);
+        }
+        // A reader refuses tables that hold more than MAX_DICTIONARY_BYTES together. Before they
+        // would, the stream options are stated again, which empties the tables on both ends.
+        if self.names.bytes() + self.datatypes.bytes() + table > MAX_DICTIONARY_BYTES {
+            self.flush(&mut out);
+            self.names = DictionaryEncoder::new(NAME_TABLE);
+            self.datatypes = DictionaryEncoder::new(DATATYPE_TABLE);
+            self.options_sent = false;
         }
         let columns = if self.physical == Physical::Quads {
             4
@@ -616,7 +674,10 @@ fn term_bytes(term: TermRef<'_>) -> usize {
             };
             s + t.predicate.as_str().len() + 3 * TERM_OVERHEAD + term_bytes(t.object.as_ref())
         }
-        #[allow(unreachable_patterns)]
+        #[allow(
+            unreachable_patterns,
+            reason = "the triple-term variant exists only with rdf-12"
+        )]
         _ => TERM_OVERHEAD,
     }
 }

@@ -24,8 +24,9 @@ use super::proto::{rdf_literal, RdfColumn, RdfLiteral, RdfLookupEntryPacked};
 use super::proto::{rdf_triple_term, RdfIri, RdfTripleTerm};
 use super::{
     malformed, over, unsupported, MAX_DATATYPE_TABLE, MAX_DICTIONARY_BYTES, MAX_IRI_BYTES,
-    MAX_LITERAL_BYTES, MAX_NAME_TABLE, MAX_PREFIX_TABLE,
+    MAX_NAME_TABLE, MAX_PREFIX_TABLE,
 };
+use crate::ParsedBytes;
 use ikigai_core::Result;
 use oxrdf::vocab::{rdf, xsd};
 use oxrdf::{BlankNode, Literal, NamedNode, Term, TermRef};
@@ -33,6 +34,61 @@ use std::collections::HashMap;
 
 /// `rdf:dirLangString`, named here because oxrdf names it only with `rdf-12`.
 const DIR_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString";
+
+/// What decoded terms hold, counted by [`ParsedBytes`] before each copy is made, and the
+/// longest literal accepted.
+#[derive(Debug)]
+pub struct Sink<'a> {
+    held: &'a mut ParsedBytes,
+    counted: usize,
+    literal_bytes: usize,
+}
+
+impl<'a> Sink<'a> {
+    /// Count into `held`; literals longer than `literal_bytes` are refused.
+    pub fn new(held: &'a mut ParsedBytes, literal_bytes: usize) -> Self {
+        Sink {
+            held,
+            counted: 0,
+            literal_bytes,
+        }
+    }
+
+    /// The bytes this sink counted.
+    pub fn counted(&self) -> usize {
+        self.counted
+    }
+
+    /// Count `bytes` more, before they are copied.
+    ///
+    /// # Errors
+    ///
+    /// `Error::OverBudget` past [`JellyLimits::parsed_bytes`](super::JellyLimits::parsed_bytes).
+    pub fn hold(&mut self, bytes: usize) -> Result<()> {
+        hold(self.held, bytes)?;
+        self.counted = self.counted.saturating_add(bytes);
+        Ok(())
+    }
+}
+
+/// Count `bytes` into `held`, refusing with a sentence about Jelly.
+///
+/// # Errors
+///
+/// `Error::OverBudget` past the maximum.
+pub fn hold(held: &mut ParsedBytes, bytes: usize) -> Result<()> {
+    held.add_bytes(bytes).map_err(|_| parsed_over(held.max()))
+}
+
+/// The refusal past [`JellyLimits::parsed_bytes`](super::JellyLimits::parsed_bytes).
+pub fn parsed_over(max: usize) -> ikigai_core::Error {
+    over(format!(
+        "holds more than {max} bytes once decoded, the most allowed here \
+         (JellyLimits::parsed_bytes), counting every copy of a name, datatype, language tag or \
+         label that a reference repeats, and each statement. Split the stream into smaller \
+         ones, or ask the host for a larger JellyLimits::parsed_bytes"
+    ))
+}
 
 /// The smallest name table the specification allows a stream to declare.
 pub const MIN_NAME_TABLE: u32 = 128;
@@ -147,11 +203,6 @@ impl Dictionaries {
         })
     }
 
-    /// The bytes every entry in force holds together.
-    pub fn bytes(&self) -> usize {
-        self.bytes
-    }
-
     /// Apply a batch's entries to one table, in order. The strings are moved out of `entries`,
     /// not copied.
     ///
@@ -229,7 +280,7 @@ impl Dictionaries {
     ///
     /// `Error::InvalidArgument` for an unknown id or an invalid IRI; `Error::OverBudget` for
     /// one too long.
-    pub fn iri(&self, prefix: u32, name: u32, arg: &str) -> Result<NamedNode> {
+    pub fn iri(&self, prefix: u32, name: u32, sink: &mut Sink<'_>, arg: &str) -> Result<NamedNode> {
         let prefix = if prefix == 0 {
             ""
         } else {
@@ -240,9 +291,10 @@ impl Dictionaries {
         if len > MAX_IRI_BYTES {
             return Err(over(format!(
                 "has an IRI of {len} bytes, more than the {MAX_IRI_BYTES} allowed here \
-                 (MAX_IRI_BYTES). Shorten the IRI"
+                 (MAX_IRI_BYTES). Shorten the IRI, or write it as a literal"
             )));
         }
+        sink.hold(len)?;
         let mut iri = String::with_capacity(len);
         iri.push_str(prefix);
         iri.push_str(name);
@@ -254,8 +306,9 @@ impl Dictionaries {
     /// # Errors
     ///
     /// `Error::InvalidArgument` for an unknown id or one of those two.
-    pub fn datatype(&self, id: u32, arg: &str) -> Result<NamedNode> {
+    pub fn datatype(&self, id: u32, sink: &mut Sink<'_>, arg: &str) -> Result<NamedNode> {
         let dt = self.datatypes.get(id, arg)?;
+        sink.hold(dt.len())?;
         if dt == rdf::LANG_STRING.as_str() || dt == DIR_LANG_STRING {
             return Err(malformed(
                 arg,
@@ -318,7 +371,7 @@ pub struct Cells {
 
 /// How many terms a value is: 1, and for a triple term its components too.
 pub fn weight(term: TermRef<'_>) -> u64 {
-    #[allow(unused_mut)]
+    #[allow(unused_mut, reason = "only a triple term adds to it")]
     let mut weight = 1;
     #[cfg(feature = "rdf-12")]
     if let TermRef::Triple(triple) = term {
@@ -348,6 +401,7 @@ pub fn decode_column(
     n: u32,
     dict: &Dictionaries,
     budget: &mut Budget,
+    sink: &mut Sink<'_>,
     arg: &str,
 ) -> Result<Cells> {
     let RdfColumn {
@@ -362,24 +416,41 @@ pub fn decode_column(
         bnodes,
         triple_terms,
     } = column;
+    // Nothing is built before these two: more run values than rows is malformed, and every cell
+    // is counted before any value exists.
+    let m = name_ids
+        .len()
+        .saturating_add(lex_values.len())
+        .saturating_add(bnodes.len())
+        .saturating_add(triple_terms.len());
+    if m > n as usize {
+        return Err(malformed(
+            arg,
+            format!("a column has {m} run values for {n} rows"),
+        ));
+    }
+    budget.take(u64::from(n))?;
     let lists: [Vec<Term>; 4] = [
-        iri_list(&name_ids, &prefix_ids, dict, arg)?,
+        iri_list(&name_ids, &prefix_ids, dict, sink, arg)?,
         literal_list(
             lex_values,
             &literal_kinds,
             &langtags,
             &langtag_directions,
             dict,
+            sink,
             arg,
         )?,
         bnodes
             .into_iter()
-            .map(|label| blank(label, arg).map(Term::from))
+            .map(|label| {
+                sink.hold(label.len())?;
+                blank(label, arg).map(Term::from)
+            })
             .collect::<Result<_>>()?,
-        triple_list(triple_terms, dict, arg)?,
+        triple_list(triple_terms, dict, budget, sink, arg)?,
     ];
     let values = merge(lists, &kinds, arg)?;
-    budget.take(u64::from(n))?;
     let cells = layout(values.len(), &layouts, n as usize, arg)?;
     for index in cells.iter().flatten() {
         let extra = weight(values[*index as usize].as_ref()) - 1;
@@ -399,7 +470,13 @@ fn blank(label: String, arg: &str) -> Result<BlankNode> {
     })
 }
 
-fn iri_list(names: &[u32], prefixes: &[u32], dict: &Dictionaries, arg: &str) -> Result<Vec<Term>> {
+fn iri_list(
+    names: &[u32],
+    prefixes: &[u32],
+    dict: &Dictionaries,
+    sink: &mut Sink<'_>,
+    arg: &str,
+) -> Result<Vec<Term>> {
     let m = names.len();
     if !matches!(prefixes.len(), 0 | 1) && prefixes.len() != m {
         return Err(malformed(
@@ -429,23 +506,33 @@ fn iri_list(names: &[u32], prefixes: &[u32], dict: &Dictionaries, arg: &str) -> 
                 p
             }
         };
-        out.push(dict.iri(prefix, name, arg)?.into());
+        out.push(dict.iri(prefix, name, sink, arg)?.into());
     }
     Ok(out)
 }
 
-fn lex(value: String) -> Result<String> {
-    if value.len() > MAX_LITERAL_BYTES {
+fn lex(value: String, sink: &mut Sink<'_>) -> Result<String> {
+    let max = sink.literal_bytes;
+    if value.len() > max {
         return Err(over(format!(
-            "has a literal of {} bytes, more than the {MAX_LITERAL_BYTES} allowed here \
-             (MAX_LITERAL_BYTES)",
+            "has a literal of {} bytes, more than the {max} allowed here \
+             (JellyLimits::literal_bytes, by default MAX_LITERAL_BYTES). Ask the host for a \
+             larger JellyLimits::literal_bytes, or carry the value outside the stream",
             value.len()
         )));
     }
+    sink.hold(value.len())?;
     Ok(value)
 }
 
-fn tagged(lex: String, tag: &str, direction: u32, arg: &str) -> Result<Literal> {
+fn tagged(
+    lex: String,
+    tag: &str,
+    direction: u32,
+    sink: &mut Sink<'_>,
+    arg: &str,
+) -> Result<Literal> {
+    sink.hold(tag.len())?;
     let bad =
         |e: oxrdf::LanguageTagParseError| malformed(arg, format!("a language tag is invalid: {e}"));
     match direction {
@@ -474,6 +561,7 @@ fn literal_list(
     langtags: &[String],
     dirs: &[u32],
     dict: &Dictionaries,
+    sink: &mut Sink<'_>,
     arg: &str,
 ) -> Result<Vec<Term>> {
     let m = lex_values.len();
@@ -495,7 +583,7 @@ fn literal_list(
     }
     let mut out = Vec::with_capacity(m);
     for (j, value) in lex_values.into_iter().enumerate() {
-        let value = lex(value)?;
+        let value = lex(value, sink)?;
         let k = match kinds.len() {
             0 => 0,
             1 => kinds[0],
@@ -504,7 +592,7 @@ fn literal_list(
         let literal = if k == 0 {
             Literal::new_simple_literal(value)
         } else if k % 2 == 1 {
-            Literal::new_typed_literal(value, dict.datatype(k.div_ceil(2), arg)?)
+            Literal::new_typed_literal(value, dict.datatype(k.div_ceil(2), sink, arg)?)
         } else {
             let index = (k / 2 - 1) as usize;
             let Some(tag) = langtags.get(index) else {
@@ -516,7 +604,7 @@ fn literal_list(
                     ),
                 ));
             };
-            tagged(value, tag, dirs.get(index).copied().unwrap_or(0), arg)?
+            tagged(value, tag, dirs.get(index).copied().unwrap_or(0), sink, arg)?
         };
         out.push(literal.into());
     }
@@ -524,9 +612,17 @@ fn literal_list(
 }
 
 /// A single literal of a triple term.
-#[cfg_attr(not(feature = "rdf-12"), allow(dead_code))]
-fn literal(lit: RdfLiteral, dict: &Dictionaries, arg: &str) -> Result<Literal> {
-    let value = lex(lit.lex)?;
+#[cfg_attr(
+    not(feature = "rdf-12"),
+    allow(dead_code, reason = "only a triple term holds a single literal")
+)]
+fn literal(
+    lit: RdfLiteral,
+    dict: &Dictionaries,
+    sink: &mut Sink<'_>,
+    arg: &str,
+) -> Result<Literal> {
+    let value = lex(lit.lex, sink)?;
     let direction = u32::try_from(lit.direction).unwrap_or(u32::MAX);
     match lit.literal_kind {
         Some(rdf_literal::LiteralKind::Datatype(0)) => {
@@ -535,10 +631,11 @@ fn literal(lit: RdfLiteral, dict: &Dictionaries, arg: &str) -> Result<Literal> {
         Some(rdf_literal::LiteralKind::Datatype(_)) if direction != 0 => {
             Err(malformed(arg, "a literal sets direction without langtag"))
         }
-        Some(rdf_literal::LiteralKind::Datatype(id)) => {
-            Ok(Literal::new_typed_literal(value, dict.datatype(id, arg)?))
-        }
-        Some(rdf_literal::LiteralKind::Langtag(tag)) => tagged(value, &tag, direction, arg),
+        Some(rdf_literal::LiteralKind::Datatype(id)) => Ok(Literal::new_typed_literal(
+            value,
+            dict.datatype(id, sink, arg)?,
+        )),
+        Some(rdf_literal::LiteralKind::Langtag(tag)) => tagged(value, &tag, direction, sink, arg),
         None if direction != 0 => Err(malformed(arg, "a literal sets direction without langtag")),
         None => Ok(Literal::new_simple_literal(value)),
     }
@@ -548,6 +645,8 @@ fn literal(lit: RdfLiteral, dict: &Dictionaries, arg: &str) -> Result<Literal> {
 fn triple_list(
     terms: Vec<super::proto::RdfTripleTerm>,
     _: &Dictionaries,
+    _: &mut Budget,
+    _: &mut Sink<'_>,
     _: &str,
 ) -> Result<Vec<Term>> {
     if terms.is_empty() {
@@ -560,12 +659,18 @@ fn triple_list(
 }
 
 #[cfg(feature = "rdf-12")]
-fn triple_list(terms: Vec<RdfTripleTerm>, dict: &Dictionaries, arg: &str) -> Result<Vec<Term>> {
+fn triple_list(
+    terms: Vec<RdfTripleTerm>,
+    dict: &Dictionaries,
+    budget: &mut Budget,
+    sink: &mut Sink<'_>,
+    arg: &str,
+) -> Result<Vec<Term>> {
     let mut state = (0u32, 0u32);
     let mut out = Vec::with_capacity(terms.len());
     for term in terms {
         out.push(Term::Triple(Box::new(triple(
-            term, &mut state, 1, dict, arg,
+            term, &mut state, 1, dict, budget, sink, arg,
         )?)));
     }
     Ok(out)
@@ -576,6 +681,7 @@ fn triple_iri(
     iri: RdfIri,
     state: &mut (u32, u32),
     dict: &Dictionaries,
+    sink: &mut Sink<'_>,
     arg: &str,
 ) -> Result<NamedNode> {
     let prefix = if iri.prefix_id == 0 {
@@ -589,7 +695,7 @@ fn triple_iri(
         iri.name_id
     };
     *state = (prefix, name);
-    dict.iri(prefix, name, arg)
+    dict.iri(prefix, name, sink, arg)
 }
 
 /// One triple term. Recursion is bounded: [`super::preflight_frame`] refused nesting past
@@ -600,6 +706,8 @@ fn triple(
     state: &mut (u32, u32),
     depth: usize,
     dict: &Dictionaries,
+    budget: &mut Budget,
+    sink: &mut Sink<'_>,
     arg: &str,
 ) -> Result<oxrdf::Triple> {
     use rdf_triple_term::{Object, Subject};
@@ -612,22 +720,36 @@ fn triple(
             ),
         ));
     }
+    // Its three components, counted before they are built.
+    budget.take(3)?;
     let subject: oxrdf::NamedOrBlankNode = match t.subject {
-        Some(Subject::SIri(iri)) => triple_iri(iri, state, dict, arg)?.into(),
-        Some(Subject::SBnode(label)) => blank(label, arg)?.into(),
+        Some(Subject::SIri(iri)) => triple_iri(iri, state, dict, sink, arg)?.into(),
+        Some(Subject::SBnode(label)) => {
+            sink.hold(label.len())?;
+            blank(label, arg)?.into()
+        }
         None => return Err(malformed(arg, "a triple term has no subject")),
     };
     let Some(p) = t.p_iri else {
         return Err(malformed(arg, "a triple term has no predicate"));
     };
-    let predicate = triple_iri(p, state, dict, arg)?;
+    let predicate = triple_iri(p, state, dict, sink, arg)?;
     let object: Term = match t.object {
-        Some(Object::OIri(iri)) => triple_iri(iri, state, dict, arg)?.into(),
-        Some(Object::OBnode(label)) => blank(label, arg)?.into(),
-        Some(Object::OLiteral(lit)) => literal(lit, dict, arg)?.into(),
-        Some(Object::OTripleTerm(inner)) => {
-            Term::Triple(Box::new(triple(*inner, state, depth + 1, dict, arg)?))
+        Some(Object::OIri(iri)) => triple_iri(iri, state, dict, sink, arg)?.into(),
+        Some(Object::OBnode(label)) => {
+            sink.hold(label.len())?;
+            blank(label, arg)?.into()
         }
+        Some(Object::OLiteral(lit)) => literal(lit, dict, sink, arg)?.into(),
+        Some(Object::OTripleTerm(inner)) => Term::Triple(Box::new(triple(
+            *inner,
+            state,
+            depth + 1,
+            dict,
+            budget,
+            sink,
+            arg,
+        )?)),
         None => return Err(malformed(arg, "a triple term has no object")),
     };
     Ok(oxrdf::Triple::new(subject, predicate, object))
@@ -737,11 +859,13 @@ pub struct DictionaryEncoder {
     in_batch: Vec<bool>,
     batch_count: u32,
     pending: Vec<RdfLookupEntryPacked>,
+    bytes: usize,
 }
 
 impl DictionaryEncoder {
-    /// A table of `size` entries.
+    /// A table of `size` entries, at least one.
     pub fn new(size: u32) -> Self {
+        let size = size.max(1);
         DictionaryEncoder {
             size,
             ids: HashMap::new(),
@@ -750,12 +874,14 @@ impl DictionaryEncoder {
             in_batch: vec![false; size as usize + 1],
             batch_count: 0,
             pending: Vec::new(),
+            bytes: 0,
         }
     }
 
-    /// The table's size.
-    pub fn size(&self) -> u32 {
-        self.size
+    /// The bytes of every entry in force, as a reader counts them against
+    /// [`MAX_DICTIONARY_BYTES`].
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// How many more values the batch being written may use.
@@ -765,18 +891,31 @@ impl DictionaryEncoder {
 
     /// The id of `value`, adding an entry when it has none. The caller checks
     /// [`DictionaryEncoder::room`] first.
-    pub fn id(&mut self, value: &str) -> u32 {
+    ///
+    /// # Errors
+    ///
+    /// `Error::OverBudget` when every entry is in use by the batch being written.
+    pub fn id(&mut self, value: &str) -> Result<u32> {
         let id = match self.ids.get(value) {
             Some(&id) => id,
             None => {
+                if self.batch_count >= self.size {
+                    return Err(over(format!(
+                        "would need more than the {} table entries one batch may use. Write \
+                         smaller batches",
+                        self.size
+                    )));
+                }
                 let mut id = self.next;
                 while self.in_batch[id as usize] {
                     id = if id == self.size { 1 } else { id + 1 };
                 }
                 self.next = if id == self.size { 1 } else { id + 1 };
                 if let Some(old) = self.owners[id as usize].take() {
+                    self.bytes -= old.len();
                     self.ids.remove(&old);
                 }
+                self.bytes += value.len();
                 self.owners[id as usize] = Some(value.to_owned());
                 self.ids.insert(value.to_owned(), id);
                 self.pending.push(RdfLookupEntryPacked {
@@ -790,7 +929,7 @@ impl DictionaryEncoder {
             self.in_batch[id as usize] = true;
             self.batch_count += 1;
         }
-        id
+        Ok(id)
     }
 
     /// The entries the batch must declare, and a fresh batch.
@@ -835,7 +974,7 @@ impl ColumnEncoder {
         self.bound += 1;
         let kind = match term {
             TermRef::NamedNode(node) => {
-                self.column.name_ids.push(names.id(node.as_str()));
+                self.column.name_ids.push(names.id(node.as_str())?);
                 0
             }
             TermRef::Literal(lit) => {
@@ -853,7 +992,10 @@ impl ColumnEncoder {
                     .push(encode_triple(triple, names, datatypes)?);
                 3
             }
-            #[allow(unreachable_patterns)]
+            #[allow(
+                unreachable_patterns,
+                reason = "the triple-term variant exists only with rdf-12"
+            )]
             _ => return Err(rdf12_unsupported()),
         };
         self.used[kind] = true;
@@ -872,10 +1014,9 @@ impl ColumnEncoder {
         datatypes: &mut DictionaryEncoder,
     ) -> Result<()> {
         let kind = literal_kind(lit)?;
-        self.column.lex_values.push(lit.value().to_owned());
         let k = match kind {
             LitKind::Simple => 0,
-            LitKind::Typed => 2 * datatypes.id(lit.datatype().as_str()) - 1,
+            LitKind::Typed => 2 * datatypes.id(lit.datatype().as_str())? - 1,
             LitKind::Tagged(tag, direction) => {
                 let next = self.langtags.len() as u32;
                 let index = *self
@@ -890,6 +1031,7 @@ impl ColumnEncoder {
                 2 * (index + 1)
             }
         };
+        self.column.lex_values.push(lit.value().to_owned());
         self.column.literal_kinds.push(k);
         Ok(())
     }
@@ -946,10 +1088,26 @@ fn literal_kind(lit: oxrdf::LiteralRef<'_>) -> Result<LitKind<'_>> {
             };
             return Ok(LitKind::Tagged(tag, dir));
         }
+        if cfg!(feature = "rdf-12") {
+            return Err(ikigai_core::Error::InvalidArgument {
+                name: "literal".into(),
+                detail: "a literal typed rdf:dirLangString has no language tag or direction, so \
+                         no reader could read it back: give it both, or another datatype"
+                    .into(),
+            });
+        }
         return Err(rdf12_unsupported());
     }
     if let Some(tag) = lit.language() {
         return Ok(LitKind::Tagged(tag, 0));
+    }
+    if lit.datatype() == rdf::LANG_STRING {
+        return Err(ikigai_core::Error::InvalidArgument {
+            name: "literal".into(),
+            detail: "a literal typed rdf:langString has no language tag, so no reader could \
+                     read it back: give it a language tag, or another datatype"
+                .into(),
+        });
     }
     if lit.datatype() == xsd::STRING {
         return Ok(LitKind::Simple);
@@ -957,26 +1115,88 @@ fn literal_kind(lit: oxrdf::LiteralRef<'_>) -> Result<LitKind<'_>> {
     Ok(LitKind::Typed)
 }
 
-/// Refuse a term this build cannot write, before anything of its statement is written, so a
-/// refusal leaves the encoder as it was.
+fn check_iri(iri: &str) -> Result<()> {
+    if iri.len() > MAX_IRI_BYTES {
+        return Err(over(format!(
+            "would have an IRI of {} bytes, more than the {MAX_IRI_BYTES} a reader accepts \
+             (MAX_IRI_BYTES). Shorten the IRI, or write it as a literal",
+            iri.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a term this build cannot write, or that a reader with the same limits would refuse,
+/// before anything of its statement is written, so a refusal leaves the encoder as it was.
 ///
 /// # Errors
 ///
-/// `Error::Unsupported` for an RDF 1.2 term without `rdf-12`.
-pub fn check_encodable(term: TermRef<'_>) -> Result<()> {
+/// `Error::Unsupported` for an RDF 1.2 term without `rdf-12`; `Error::OverBudget` for an IRI
+/// past [`MAX_IRI_BYTES`] or a literal past `literal_bytes`; `Error::InvalidArgument` for a
+/// language string with no tag.
+pub fn check_encodable(term: TermRef<'_>, literal_bytes: usize) -> Result<()> {
     // Without `rdf-12` the loop never comes round again: such a build cannot name the variant.
-    #[cfg_attr(not(feature = "rdf-12"), allow(unused_mut))]
+    #[cfg_attr(
+        not(feature = "rdf-12"),
+        allow(unused_mut, reason = "only a triple term's object is assigned")
+    )]
     let mut term = term;
-    #[cfg_attr(not(feature = "rdf-12"), allow(clippy::never_loop))]
+    #[cfg_attr(
+        not(feature = "rdf-12"),
+        allow(clippy::never_loop, reason = "without rdf-12 no term nests another")
+    )]
     loop {
         match term {
-            TermRef::NamedNode(_) | TermRef::BlankNode(_) => return Ok(()),
-            TermRef::Literal(lit) => return literal_kind(lit).map(|_| ()),
+            TermRef::NamedNode(node) => return check_iri(node.as_str()),
+            TermRef::BlankNode(_) => return Ok(()),
+            TermRef::Literal(lit) => {
+                if lit.value().len() > literal_bytes {
+                    return Err(over(format!(
+                        "would have a literal of {} bytes, more than the {literal_bytes} a \
+                         reader accepts (JellyLimits::literal_bytes, by default \
+                         MAX_LITERAL_BYTES). Choose a larger JellyLimits::literal_bytes for both \
+                         ends, or carry the value outside the stream",
+                        lit.value().len()
+                    )));
+                }
+                check_iri(lit.datatype().as_str())?;
+                return literal_kind(lit).map(|_| ());
+            }
             #[cfg(feature = "rdf-12")]
-            TermRef::Triple(t) => term = t.object.as_ref(),
-            #[allow(unreachable_patterns)]
+            TermRef::Triple(t) => {
+                if let oxrdf::NamedOrBlankNode::NamedNode(node) = &t.subject {
+                    check_iri(node.as_str())?;
+                }
+                check_iri(t.predicate.as_str())?;
+                term = t.object.as_ref();
+            }
+            #[allow(
+                unreachable_patterns,
+                reason = "the triple-term variant exists only with rdf-12"
+            )]
             _ => return Err(rdf12_unsupported()),
         }
+    }
+}
+
+/// The most bytes a term may add to the tables: each IRI and datatype it names, in full.
+pub fn table_bytes(term: TermRef<'_>) -> usize {
+    match term {
+        TermRef::NamedNode(n) => n.as_str().len(),
+        TermRef::Literal(l) => l.datatype().as_str().len(),
+        #[cfg(feature = "rdf-12")]
+        TermRef::Triple(t) => {
+            let s = match &t.subject {
+                oxrdf::NamedOrBlankNode::NamedNode(n) => n.as_str().len(),
+                oxrdf::NamedOrBlankNode::BlankNode(_) => 0,
+            };
+            s + t.predicate.as_str().len() + table_bytes(t.object.as_ref())
+        }
+        #[allow(
+            unreachable_patterns,
+            reason = "the triple-term variant exists only with rdf-12"
+        )]
+        _ => 0,
     }
 }
 
@@ -990,7 +1210,10 @@ pub fn names_in(term: TermRef<'_>) -> (u32, u32) {
             let (n, d) = names_in(t.object.as_ref());
             (n + 2, d)
         }
-        #[allow(unreachable_patterns)]
+        #[allow(
+            unreachable_patterns,
+            reason = "the triple-term variant exists only with rdf-12"
+        )]
         _ => (0, 0),
     }
 }
@@ -1002,17 +1225,19 @@ fn encode_triple(
     datatypes: &mut DictionaryEncoder,
 ) -> Result<RdfTripleTerm> {
     use rdf_triple_term::{Object, Subject};
-    let iri = |names: &mut DictionaryEncoder, node: &NamedNode| RdfIri {
-        prefix_id: 0,
-        name_id: names.id(node.as_str()),
+    let iri = |names: &mut DictionaryEncoder, node: &NamedNode| -> Result<RdfIri> {
+        Ok(RdfIri {
+            prefix_id: 0,
+            name_id: names.id(node.as_str())?,
+        })
     };
     let subject = match &t.subject {
-        oxrdf::NamedOrBlankNode::NamedNode(node) => Subject::SIri(iri(names, node)),
+        oxrdf::NamedOrBlankNode::NamedNode(node) => Subject::SIri(iri(names, node)?),
         oxrdf::NamedOrBlankNode::BlankNode(node) => Subject::SBnode(node.as_str().to_owned()),
     };
-    let p_iri = Some(iri(names, &t.predicate));
+    let p_iri = Some(iri(names, &t.predicate)?);
     let object = match &t.object {
-        Term::NamedNode(node) => Object::OIri(iri(names, node)),
+        Term::NamedNode(node) => Object::OIri(iri(names, node)?),
         Term::BlankNode(node) => Object::OBnode(node.as_str().to_owned()),
         Term::Literal(lit) => {
             let lit = lit.as_ref();
@@ -1020,7 +1245,7 @@ fn encode_triple(
                 LitKind::Simple => (None, 0),
                 LitKind::Typed => (
                     Some(rdf_literal::LiteralKind::Datatype(
-                        datatypes.id(lit.datatype().as_str()),
+                        datatypes.id(lit.datatype().as_str())?,
                     )),
                     0,
                 ),

@@ -54,17 +54,25 @@
 //! The dictionaries, terms and columns are in one module, [`terms`], which the Jelly-SPARQL and
 //! Jelly-Patch codecs are to reuse rather than copy: see that module.
 
-/// The Jelly-RDF schema as prost generated it, unedited (see `jelly-proto/SOURCE.md`).
-#[allow(clippy::all, clippy::pedantic)]
-pub mod proto;
+/// The Jelly-RDF schema as prost generated it, unedited (see `jelly-proto/SOURCE.md`). Private:
+/// no prost type is part of this crate's interface.
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    dead_code,
+    reason = "generated code, committed unedited so a regeneration compares byte for byte"
+)]
+mod proto;
 mod rdf;
-pub mod terms;
+mod terms;
+#[cfg(test)]
+mod tests;
 mod wire;
 
 pub use rdf::{
     decode_jelly, encode_jelly, JellyDataset, JellyDecoder, JellyEncoder, Physical, Position,
 };
-pub use wire::{preflight_frame, MAX_LENGTH_PREFIX_BYTES};
+pub use wire::MAX_LENGTH_PREFIX_BYTES;
 
 /// The largest frame accepted by default, and the largest [`JellyEncoder`] writes: 1 MiB, the
 /// design note's proposal. A host may choose another in [`JellyLimits::frame_bytes`].
@@ -95,7 +103,8 @@ pub const MAX_DICTIONARY_BYTES: usize = 8 << 20;
 /// The longest IRI, its prefix and name together: 64 KiB. Checked before the two are joined.
 pub const MAX_IRI_BYTES: usize = 64 << 10;
 
-/// The longest lexical form of a literal: 1 MiB.
+/// The longest lexical form of a literal accepted by default: 1 MiB. A host may choose another
+/// in [`JellyLimits::literal_bytes`].
 pub const MAX_LITERAL_BYTES: usize = 1 << 20;
 
 /// The most statements one batch may declare: 2^27 - 1, as the specification sets.
@@ -105,7 +114,14 @@ pub const MAX_ROW_COUNT: u32 = (1 << 27) - 1;
 pub const DEFAULT_MAX_NODES: u64 = 1_000_000;
 
 /// The limits a host chooses for one stream. The rest are the constants above.
+///
+/// ```
+/// # use ikigai_rdf::jelly::JellyLimits;
+/// let limits = JellyLimits::default().with_literal_bytes(5 << 20);
+/// assert!(limits.frame_bytes > 5 << 20);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JellyLimits {
     /// The largest frame, in bytes. Default [`MAX_FRAME_BYTES`].
     pub frame_bytes: usize,
@@ -116,6 +132,52 @@ pub struct JellyLimits {
     /// [`ParsedBytes`](crate::ParsedBytes). Default
     /// [`DEFAULT_MAX_PARSED_BYTES`](crate::DEFAULT_MAX_PARSED_BYTES).
     pub parsed_bytes: usize,
+    /// The longest lexical form of a literal. Default [`MAX_LITERAL_BYTES`].
+    pub literal_bytes: usize,
+}
+
+impl JellyLimits {
+    /// The largest frame. A frame smaller than a literal allowed cannot carry that literal.
+    #[must_use]
+    pub fn with_frame_bytes(mut self, bytes: usize) -> Self {
+        self.frame_bytes = bytes;
+        self
+    }
+
+    /// The most RDF terms the stream may produce.
+    #[must_use]
+    pub fn with_nodes(mut self, nodes: u64) -> Self {
+        self.nodes = nodes;
+        self
+    }
+
+    /// The most bytes the decoded statements may hold.
+    #[must_use]
+    pub fn with_parsed_bytes(mut self, bytes: usize) -> Self {
+        self.parsed_bytes = bytes;
+        self
+    }
+
+    /// The longest literal. The frame follows: when a statement with a literal this long would
+    /// not fit in [`JellyLimits::frame_bytes`], the frame limit is raised to carry it.
+    #[must_use]
+    pub fn with_literal_bytes(mut self, bytes: usize) -> Self {
+        self.literal_bytes = bytes;
+        self.frame_bytes = self.frame_bytes.max(frame_for_literal(bytes));
+        self
+    }
+
+    /// What prost may allocate for one frame: [`MAX_DECODED_FRAME_BYTES`], or more for a host
+    /// that chose larger frames.
+    pub(crate) fn decoded_frame_bytes(&self) -> usize {
+        MAX_DECODED_FRAME_BYTES.max(self.frame_bytes.saturating_mul(16))
+    }
+}
+
+/// The frame that carries one statement with a literal of `bytes`: the encoder spends at most
+/// half a frame on one statement, and the rest of the statement is at most three IRIs.
+fn frame_for_literal(bytes: usize) -> usize {
+    bytes.saturating_add(4 * MAX_IRI_BYTES).saturating_mul(2)
 }
 
 impl Default for JellyLimits {
@@ -124,6 +186,7 @@ impl Default for JellyLimits {
             frame_bytes: MAX_FRAME_BYTES,
             nodes: DEFAULT_MAX_NODES,
             parsed_bytes: crate::DEFAULT_MAX_PARSED_BYTES,
+            literal_bytes: MAX_LITERAL_BYTES,
         }
     }
 }
@@ -154,7 +217,7 @@ pub(crate) fn unsupported(what: impl std::fmt::Display) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+mod source {
     #[test]
     fn generated_code_names_its_source() {
         let generated = include_str!("proto.rs");

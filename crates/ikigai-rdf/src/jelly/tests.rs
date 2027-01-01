@@ -1,15 +1,15 @@
 //! The Jelly-RDF 1.2 codec (ledger #5055): the pinned vectors, round trips, and every bound.
-#![cfg(feature = "jelly")]
+//! Inside the crate, because these build frames by hand from the private prost types.
 
-use ikigai_rdf::jelly::proto::{
+use crate::jelly::proto::{
     rdf_stream_row, RdfColumn, RdfColumnBatch, RdfLookupEntryPacked, RdfStreamFrame,
     RdfStreamOptions, RdfStreamRow,
 };
-use ikigai_rdf::jelly::{
+use crate::jelly::{
     decode_jelly, encode_jelly, JellyDecoder, JellyLimits, Physical, Position, MAX_FRAME_BYTES,
     MAX_IRI_BYTES, MAX_ROW_COUNT,
 };
-use ikigai_rdf::TRIPLE_COST;
+use crate::TRIPLE_COST;
 use oxrdf::{BlankNode, Dataset, GraphName, Literal, NamedNode, Quad};
 use prost::Message;
 use std::path::{Path, PathBuf};
@@ -372,7 +372,7 @@ fn a_statement_larger_than_a_frame_is_refused_when_encoding() {
         GraphName::DefaultGraph,
     );
     let e = err(encode_jelly(Physical::Triples, [&quad]));
-    assert!(e.contains("MAX_FRAME_BYTES"), "{e}");
+    assert!(e.contains("JellyLimits::frame_bytes"), "{e}");
 }
 
 #[cfg(feature = "rdf-12")]
@@ -620,12 +620,16 @@ fn a_long_name_repeated_by_reference_is_bounded_by_what_it_holds_not_by_input_si
     };
     let e = err(decode_jelly(&bytes, small, ARG));
     assert!(
-        e.contains("once parsed") && e.contains(&(16usize << 20).to_string()),
+        e.contains("once decoded")
+            && e.contains("JellyLimits::parsed_bytes")
+            && !e.contains("prefix")
+            && e.contains(&(16usize << 20).to_string()),
         "{e}"
     );
     // Under a larger limit the same stream decodes in full.
     let large = JellyLimits {
-        parsed_bytes: held + rows as usize * 64,
+        // The statements, and the run values they are copied from, held at the same time.
+        parsed_bytes: held + rows as usize * 64 + 3 * long.len(),
         ..limits()
     };
     assert_eq!(
@@ -850,7 +854,7 @@ fn probe(levels: usize) -> String {
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "depth_probe_child",
+            "jelly::tests::depth_probe_child",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -890,7 +894,7 @@ fn triple_terms_nested_past_64_are_refused_on_a_2_mib_thread() {
 /// A refused statement leaves the encoder as it was: what follows still encodes and decodes.
 #[test]
 fn a_refused_statement_leaves_the_encoder_whole() {
-    let mut encoder = ikigai_rdf::jelly::JellyEncoder::new(Physical::Triples);
+    let mut encoder = crate::jelly::JellyEncoder::new(Physical::Triples);
     let good = sample(false);
     let mut bytes = Vec::new();
     bytes.extend(encoder.push(&good[0]).unwrap());
