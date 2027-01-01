@@ -212,6 +212,45 @@ def compare(expected, got):
     return out
 
 
+def self_test():
+    """Controls for the comparison itself: what must and must not be isomorphic."""
+    import copy
+
+    quads, rdf12 = corpus_quads(), corpus_rdf12()
+    controls = []
+
+    def control(name, a, b, want):
+        got = compare(a, b)["isomorphic"]
+        controls.append({"control": name, "expected": want, "got": got, "pass": got.startswith(want)})
+
+    def relabel(t):
+        if t is not None and t["t"] == "bnode":
+            return bnode("z" + t["v"][::-1])
+        return t
+
+    control("the same dataset", quads, copy.deepcopy(quads), "yes")
+    control("every blank node relabeled", quads, [[relabel(t) for t in r] for r in quads], "yes")
+    moved = copy.deepcopy(quads)
+    moved[5000][3] = None
+    control("one statement moved to the default graph", quads, moved, "no")
+    swapped = copy.deepcopy(quads)
+    assert swapped[1002][0] == bnode("b5")  # statement 5 after the 997 anchors
+    swapped[1002][0] = bnode("b6")
+    control("one blank node swapped in one statement", quads, swapped, "no")
+    for name, path, value in (
+        ("a literal inside a nested triple term changed", (51, 2, "o", "o", "v"), "changed"),
+        ("a base direction changed", (52, 2, "dir"), "ltr"),
+        ("a blank node inside a triple term changed", (51, 2, "s"), bnode("b7")),
+    ):
+        changed = copy.deepcopy(rdf12)
+        target = changed
+        for step in path[:-1]:
+            target = target[step]
+        target[path[-1]] = value
+        control(name, rdf12, changed, "no")
+    return controls
+
+
 # ---- running -------------------------------------------------------------------------------
 
 
@@ -261,7 +300,10 @@ def main():
     os.makedirs(work, exist_ok=True)
     with open(versions_path, encoding="utf-8") as f:
         versions = json.load(f)
-    results = {"versions": versions, "inputs": {}, "round_trips": [], "cuts": []}
+    results = {"versions": versions, "inputs": {}, "round_trips": [], "cuts": [],
+               "comparison_controls": self_test()}
+    if not all(c["pass"] for c in results["comparison_controls"]):
+        print("the comparison fails its own controls; see results.json", file=sys.stderr)
 
     for name, (physical, make) in CORPORA.items():
         rows = make()
@@ -362,6 +404,9 @@ def write_markdown(out_dir, results):
     lines += ["", "## Inputs", "", "| Corpus | Stream type | Statements | SHA-256 of the JSON lines |", "|---|---|---|---|"]
     for name, v in results["inputs"].items():
         lines.append(f"| {name} | {v['physical']} | {v['statements']} | `{v['sha256']}` |")
+    lines += ["", "## Controls for the comparison", "", "| Control | Expected | Got | Pass |", "|---|---|---|---|"]
+    for c in results["comparison_controls"]:
+        lines.append(f"| {c['control']} | {c['expected']} | {esc(c['got'])} | {'yes' if c['pass'] else 'NO'} |")
     lines += ["", "## Round trips", "",
               "| Corpus | Writer | Reader | Statements read | Isomorphic | Frames match | Frames written / read |",
               "|---|---|---|---|---|---|---|"]

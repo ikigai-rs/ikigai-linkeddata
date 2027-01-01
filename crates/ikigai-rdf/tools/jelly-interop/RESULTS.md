@@ -6,7 +6,7 @@ Written by `run.sh` (ledger #5056); do not edit by hand. `README.md` says how to
 
 | Component | Version | Hash (SHA-256, or npm's integrity) |
 |---|---|---|
-| ikigai-rdf | 3b4b97d4bc3cd44ff7184a48eb77cfc483653bca (commit), features jelly,rdf-12 |  |
+| ikigai-rdf | 5be61bd60eac64c4cb3a537b82c694bf180180b7 (commit), features jelly,rdf-12 |  |
 | rustc | rustc 1.100.1 (20ddd0171 2026-11-25) |  |
 | python | 3.15.2 darwin |  |
 | node | v24.24.0 | a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 |
@@ -41,24 +41,24 @@ Written by `run.sh` (ledger #5056); do not edit by hand. `README.md` says how to
 
 | Corpus | Writer | Reader | Statements read | Isomorphic | Frames match | Frames written / read |
 |---|---|---|---|---|---|---|
-| triples-20k | rust | pyjelly | 20997 of 20997 | yes, with language tags in lower case (their value space) | yes | 118 frames (201, …, 33) / 118 frames (201, …, 33) |
-| triples-20k | rust | rdfjs | 20997 of 20997 | yes, with language tags in lower case (their value space) | yes | 118 frames (201, …, 33) / 118 frames (201, …, 33) |
-| triples-20k | pyjelly | rust | 20997 of 20997 | yes, with language tags in lower case (their value space) | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
-| triples-20k | pyjelly | rdfjs | 20997 of 20997 | yes, with language tags in lower case (their value space) | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
-| triples-20k | rdfjs | rust | 20997 of 20997 | yes, with language tags in lower case (their value space) | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
-| triples-20k | rdfjs | pyjelly | 20997 of 20997 | yes, with language tags in lower case (their value space) | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
-| quads-24k | rust | pyjelly | 25000 of 25000 | yes, with language tags in lower case (their value space) | yes | 162 frames (201, …, 83) / 162 frames (201, …, 83) |
-| quads-24k | rust | rdfjs | 25000 of 25000 | yes, with language tags in lower case (their value space) | yes | 162 frames (201, …, 83) / 162 frames (201, …, 83) |
-| quads-24k | pyjelly | rust | 25000 of 25000 | yes, with language tags in lower case (their value space) | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
-| quads-24k | pyjelly | rdfjs | 25000 of 25000 | yes, with language tags in lower case (their value space) | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
-| quads-24k | rdfjs | rust | 25000 of 25000 | yes, with language tags in lower case (their value space) | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
-| quads-24k | rdfjs | pyjelly | 25000 of 25000 | yes, with language tags in lower case (their value space) | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
-| rdf12-quads | rust | pyjelly | 2050 of 2050 | yes, with language tags in lower case (their value space) | yes | 19 frames (133, …, 45) / 19 frames (133, …, 45) |
-| rdf12-quads | rust | rdfjs | 2050 of 2050 | yes, with language tags in lower case (their value space) | yes | 19 frames (133, …, 45) / 19 frames (133, …, 45) |
-| rdf12-quads | pyjelly | rust | 2050 of 2050 | yes, with language tags in lower case (their value space) | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
-| rdf12-quads | pyjelly | rdfjs | 2050 of 2050 | yes, with language tags in lower case (their value space) | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
-| rdf12-quads | rdfjs | rust | 2050 of 2050 | yes, with language tags in lower case (their value space) | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
-| rdf12-quads | rdfjs | pyjelly | 2050 of 2050 | yes, with language tags in lower case (their value space) | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
+| triples-20k | rust | pyjelly | 20997 of 20997 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 118 frames (201, …, 33) / 118 frames (201, …, 33) |
+| triples-20k | rust | rdfjs | 20997 of 20997 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 118 frames (201, …, 33) / 118 frames (201, …, 33) |
+| triples-20k | pyjelly | rust | 20997 of 20997 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
+| triples-20k | pyjelly | rdfjs | 20997 of 20997 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
+| triples-20k | rdfjs | rust | 20997 of 20997 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
+| triples-20k | rdfjs | pyjelly | 20997 of 20997 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 21 frames (1000, …, 997) / 21 frames (1000, …, 997) |
+| quads-24k | rust | pyjelly | 25000 of 25000 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 162 frames (201, …, 83) / 162 frames (201, …, 83) |
+| quads-24k | rust | rdfjs | 25000 of 25000 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 162 frames (201, …, 83) / 162 frames (201, …, 83) |
+| quads-24k | pyjelly | rust | 25000 of 25000 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
+| quads-24k | pyjelly | rdfjs | 25000 of 25000 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
+| quads-24k | rdfjs | rust | 25000 of 25000 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
+| quads-24k | rdfjs | pyjelly | 25000 of 25000 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 25 frames (1000, …, 1000) / 25 frames (1000, …, 1000) |
+| rdf12-quads | rust | pyjelly | 2050 of 2050 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 19 frames (133, …, 45) / 19 frames (133, …, 45) |
+| rdf12-quads | rust | rdfjs | 2050 of 2050 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 19 frames (133, …, 45) / 19 frames (133, …, 45) |
+| rdf12-quads | pyjelly | rust | 2050 of 2050 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
+| rdf12-quads | pyjelly | rdfjs | 2050 of 2050 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
+| rdf12-quads | rdfjs | rust | 2050 of 2050 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
+| rdf12-quads | rdfjs | pyjelly | 2050 of 2050 | yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character | yes | 3 frames (1000, 1000, 50) / 3 frames (1000, 1000, 50) |
 
 ## Cut streams (triples-20k)
 

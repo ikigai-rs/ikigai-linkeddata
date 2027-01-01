@@ -451,7 +451,7 @@
     178,
     33
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 20997,
    "reader": "pyjelly",
    "stream_bytes": 952949,
@@ -702,7 +702,7 @@
     178,
     33
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 20997,
    "reader": "rdfjs",
    "stream_bytes": 952949,
@@ -759,7 +759,7 @@
     1000,
     997
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 20997,
    "reader": "rust",
    "stream_bytes": 597427,
@@ -816,7 +816,7 @@
     1000,
     997
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 20997,
    "reader": "rdfjs",
    "stream_bytes": 597427,
@@ -873,7 +873,7 @@
     1000,
     997
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 20997,
    "reader": "rust",
    "stream_bytes": 603485,
@@ -930,7 +930,7 @@
     1000,
     997
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 20997,
    "reader": "pyjelly",
    "stream_bytes": 603485,
@@ -1269,7 +1269,7 @@
     154,
     83
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 25000,
    "reader": "pyjelly",
    "stream_bytes": 1194818,
@@ -1608,7 +1608,7 @@
     154,
     83
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 25000,
    "reader": "rdfjs",
    "stream_bytes": 1194818,
@@ -1673,7 +1673,7 @@
     1000,
     1000
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 25000,
    "reader": "rust",
    "stream_bytes": 767328,
@@ -1738,7 +1738,7 @@
     1000,
     1000
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 25000,
    "reader": "rdfjs",
    "stream_bytes": 767328,
@@ -1803,7 +1803,7 @@
     1000,
     1000
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 25000,
    "reader": "rust",
    "stream_bytes": 765764,
@@ -1868,7 +1868,7 @@
     1000,
     1000
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 25000,
    "reader": "pyjelly",
    "stream_bytes": 765764,
@@ -1921,7 +1921,7 @@
     110,
     45
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 2050,
    "reader": "pyjelly",
    "stream_bytes": 74859,
@@ -1974,7 +1974,7 @@
     110,
     45
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 2050,
    "reader": "rdfjs",
    "stream_bytes": 74859,
@@ -1995,7 +1995,7 @@
     1000,
     50
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 2050,
    "reader": "rust",
    "stream_bytes": 54345,
@@ -2016,7 +2016,7 @@
     1000,
     50
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 2050,
    "reader": "rdfjs",
    "stream_bytes": 54345,
@@ -2037,7 +2037,7 @@
     1000,
     50
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 2050,
    "reader": "rust",
    "stream_bytes": 55159,
@@ -2058,7 +2058,7 @@
     1000,
     50
    ],
-   "isomorphic": "yes, with language tags in lower case (their value space)",
+   "isomorphic": "yes, with language tags compared case-insensitively (RDF 1.2 Concepts §3.4); not character by character",
    "read_statements": 2050,
    "reader": "pyjelly",
    "stream_bytes": 55159,
@@ -2068,7 +2068,7 @@
  ],
  "versions": {
   "ikigai-rdf": {
-   "version": "3b4b97d4bc3cd44ff7184a48eb77cfc483653bca (commit), features jelly,rdf-12"
+   "version": "5be61bd60eac64c4cb3a537b82c694bf180180b7 (commit), features jelly,rdf-12"
   },
   "node": {
    "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
