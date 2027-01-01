@@ -14,7 +14,7 @@
 //! - **Jelly-Patch**: the row messages it keeps from Jelly 1.1 (`RdfTriple`, `RdfQuad`) still
 //!   name IRIs through the same dictionaries, so it uses [`Dictionaries::iri`],
 //!   [`Dictionaries::datatype`] and the literal checks here, with its own row walker. Its rows
-//!   recurse through `RdfTriple`, so it must extend [`super::preflight_frame`]'s schema walk to
+//!   recurse through `RdfTriple`, so it must extend `super::wire::preflight_frame`'s schema walk to
 //!   its messages before prost decodes them.
 //!
 //! Every bound is checked before the memory it bounds is reserved.
@@ -698,7 +698,7 @@ fn triple_iri(
     dict.iri(prefix, name, sink, arg)
 }
 
-/// One triple term. Recursion is bounded: [`super::preflight_frame`] refused nesting past
+/// One triple term. Recursion is bounded: `super::wire::preflight_frame` refused nesting past
 /// [`crate::MAX_TURTLE_NESTING`] before prost built these, and `depth` checks it again.
 #[cfg(feature = "rdf-12")]
 fn triple(

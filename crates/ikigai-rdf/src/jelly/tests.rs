@@ -1450,3 +1450,29 @@ fn frames_with_no_statements_and_no_options_are_an_empty_graph() {
     let dataset = decode_jelly(&bytes, limits(), ARG).unwrap();
     assert_eq!((dataset.physical, dataset.quads.len()), (None, 0));
 }
+
+/// A trailing run of unbound cells in the graphs column is left out, as the specification
+/// advises; the reader fills the rows with the default graph.
+#[test]
+fn trailing_default_graphs_are_left_out() {
+    let named = sample(true);
+    let mut quads: Vec<Quad> = named
+        .iter()
+        .filter(|q| q.graph_name.is_default_graph())
+        .cloned()
+        .collect();
+    quads.insert(
+        0,
+        named
+            .iter()
+            .find(|q| !q.graph_name.is_default_graph())
+            .unwrap()
+            .clone(),
+    );
+    assert!(quads.len() > 1);
+    let bytes = encode_jelly(Physical::Quads, &quads).unwrap();
+    let frame = RdfStreamFrame::decode_length_delimited(bytes.as_slice()).unwrap();
+    let graphs = frame.columns.unwrap().graphs.unwrap();
+    assert!(graphs.layouts.is_empty(), "{:?}", graphs.layouts);
+    assert_eq!(decode_jelly(&bytes, limits(), ARG).unwrap().quads, quads);
+}

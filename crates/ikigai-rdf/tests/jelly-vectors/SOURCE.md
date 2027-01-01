@@ -9,4 +9,4 @@ Copied unchanged from <https://github.com/Jelly-RDF/jelly-protobuf> at commit
   streams, version tags 1 and 2, which this codec refuses).
 
 The repository is licensed under the Apache License 2.0 (`LICENSE`, beside this file); no file
-at that commit carries a license of its own. `tests/jelly.rs` runs them.
+at that commit carries a license of its own. `src/jelly/tests.rs` runs them.
