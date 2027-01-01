@@ -83,3 +83,9 @@ ikigai-sniff = { path = "../ikigai-sniff" }
 # The module recipe walks every bound endpoint, including BODIES and BODY-INPUTS.
 # 0.16.0 is the first conformance release on ikigai-core 0.5.
 ikigai-conformance = "0.16.0"
+
+# The Rust side of the Jelly differential round trips against pyjelly and rdfjs-jelly (ledger
+# #5056): run by `tools/jelly-interop/run.sh`, never built without both features.
+[[example]]
+name = "jelly_interop"
+required-features = ["jelly", "rdf-12"]
