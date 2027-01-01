@@ -1,0 +1,14 @@
+# Regenerates `crates/ikigai-rdf/src/jelly/proto.rs` from the vendored `jelly-proto/rdf.proto`.
+# Not part of the workspace and not built with the crate: building ikigai-rdf needs no protoc,
+# no build script and no network.
+[package]
+name = "jelly-gen"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+prost-build = "=0.14.1"
+protox = "=0.9.0"
