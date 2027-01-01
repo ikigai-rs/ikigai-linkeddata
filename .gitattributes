@@ -1,1 +1,4 @@
 crates/ikigai-rdf/tests/w3c-rdfc10/** text eol=lf
+# Copied unchanged from jelly-protobuf; many of the binary streams look like text to git.
+crates/ikigai-rdf/tests/jelly-vectors/** -text
+crates/ikigai-rdf/jelly-proto/** -text
