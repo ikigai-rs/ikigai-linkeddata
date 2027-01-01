@@ -1476,3 +1476,266 @@ fn trailing_default_graphs_are_left_out() {
     assert!(graphs.layouts.is_empty(), "{:?}", graphs.layouts);
     assert_eq!(decode_jelly(&bytes, limits(), ARG).unwrap().quads, quads);
 }
+
+// ------------------------------------------------------ third round (ledger #5055): the four fixes
+
+/// A name of exactly `len` bytes, distinct for each `tag`.
+fn long_iri(tag: &str, len: usize) -> NamedNode {
+    let head = format!("urn:{tag}:");
+    NamedNode::new(format!("{head}{}", "x".repeat(len - head.len()))).unwrap()
+}
+
+#[test]
+fn replaced_datatypes_still_count_when_a_batch_adds_names() {
+    let p = NamedNode::new("urn:p").unwrap();
+    let s = NamedNode::new("urn:s").unwrap();
+    let mut quads = Vec::new();
+    // 32 datatypes and 97 names of 65 KB: 8,385,000 bytes of tables, just under 8 MiB.
+    for i in 0..32 {
+        quads.push(Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::new_typed_literal("v", long_iri(&format!("d{i}"), 65_000)),
+            GraphName::DefaultGraph,
+        ));
+    }
+    for i in 0..97 {
+        quads.push(Quad::new(
+            long_iri(&format!("n{i}"), 65_000),
+            p.clone(),
+            s.clone(),
+            GraphName::DefaultGraph,
+        ));
+    }
+    let mut encoder = JellyEncoder::new(Physical::Triples);
+    let mut bytes = Vec::new();
+    for quad in &quads {
+        bytes.extend(encoder.push(quad).unwrap());
+    }
+    // Short statements until a batch ends, so the next batch starts with the long datatypes
+    // still in the table.
+    loop {
+        let quad = Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::new_simple_literal(format!("{}", quads.len())),
+            GraphName::DefaultGraph,
+        );
+        let out = encoder.push(&quad).unwrap();
+        quads.push(quad);
+        if !out.is_empty() {
+            bytes.extend(out);
+            break;
+        }
+    }
+    // In that one batch: 32 short datatypes replace the long ones, then 5 names of 60 KB. A
+    // reader applies the names first, while the long datatypes still count.
+    for i in 0..32 {
+        quads.push(Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::new_typed_literal("v", NamedNode::new(format!("urn:t{i}")).unwrap()),
+            GraphName::DefaultGraph,
+        ));
+    }
+    for i in 0..5 {
+        quads.push(Quad::new(
+            long_iri(&format!("m{i}"), 60_000),
+            p.clone(),
+            s.clone(),
+            GraphName::DefaultGraph,
+        ));
+    }
+    for quad in &quads[quads.len() - 37..] {
+        bytes.extend(encoder.push(quad).unwrap());
+    }
+    bytes.extend(encoder.finish());
+    let read = decode_jelly(&bytes, limits(), ARG).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(read.quads.len(), quads.len());
+    assert_eq!(read.quads, quads);
+}
+
+#[cfg(feature = "rdf-12")]
+#[test]
+fn a_statement_too_large_for_the_tables_is_refused_and_the_encoder_goes_on() {
+    let tall = |levels: usize| {
+        let mut t = oxrdf::Triple::new(
+            long_iri("s0", 65_500),
+            long_iri("p0", 65_500),
+            long_iri("o", 65_500),
+        );
+        for i in 1..levels {
+            t = oxrdf::Triple::new(
+                long_iri(&format!("s{i}"), 65_500),
+                long_iri(&format!("p{i}"), 65_500),
+                oxrdf::Term::Triple(Box::new(t)),
+            );
+        }
+        t
+    };
+    let n = |s: &str| NamedNode::new(s).unwrap();
+    let big = Quad::new(
+        n("urn:s"),
+        n("urn:p"),
+        oxrdf::Term::Triple(Box::new(tall(64))),
+        GraphName::DefaultGraph,
+    );
+    let wide = limits().with_frame_bytes(32 << 20);
+    let mut encoder = JellyEncoder::with_limits(Physical::Triples, wide);
+    let e = err(encoder.push(&big));
+    assert!(e.contains("MAX_DICTIONARY_BYTES"), "{e}");
+    let good = Quad::new(n("urn:s"), n("urn:p"), n("urn:o"), GraphName::DefaultGraph);
+    let mut bytes = encoder.push(&good).unwrap();
+    bytes.extend(encoder.finish());
+    assert_eq!(decode_jelly(&bytes, wide, ARG).unwrap().quads, vec![good]);
+}
+
+/// `rows` rows of one short name, each referenced by id, in one batch.
+fn short_rows(rows: usize) -> Vec<u8> {
+    let mut bytes = options_frame(options(1));
+    let ids = vec![1; rows];
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: rows as u32,
+        names: names(&["urn:s"]),
+        subjects: iris(&ids),
+        predicates: iris(&ids),
+        objects: iris(&ids),
+        ..Default::default()
+    }));
+    bytes
+}
+
+#[test]
+fn many_short_values_are_refused_before_they_are_built() {
+    let bytes = short_rows(250_000);
+    assert!(bytes.len() > 700_000 && bytes.len() < 800_000, "{}", bytes.len());
+    for max in [64 << 10, MIB] {
+        let (outcome, peak) =
+            peaks::peak(|| decode_jelly(&bytes, limits().with_parsed_bytes(max), ARG));
+        let e = err(outcome);
+        assert!(e.contains("JellyLimits::parsed_bytes"), "{max}: {e}");
+        assert!(peak < 8 * MIB, "{max}: held {peak} bytes at the peak");
+    }
+    // One value repeated by the layout over 333,333 rows, under a 1 KB limit.
+    let rows = 333_333;
+    let layout = || {
+        Some(RdfColumn {
+            name_ids: vec![1],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        })
+    };
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: rows,
+        names: names(&["urn:s"]),
+        subjects: layout(),
+        predicates: layout(),
+        objects: layout(),
+        ..Default::default()
+    }));
+    let (outcome, peak) =
+        peaks::peak(|| decode_jelly(&bytes, limits().with_parsed_bytes(1_000), ARG));
+    let e = err(outcome);
+    assert!(e.contains("JellyLimits::parsed_bytes"), "{e}");
+    assert!(peak < MIB, "held {peak} bytes at the peak");
+}
+
+#[test]
+fn options_that_declare_the_largest_tables_hold_little() {
+    let bytes = options_frame(RdfStreamOptions {
+        physical_type: 1,
+        max_name_table_size: crate::jelly::MAX_NAME_TABLE,
+        max_prefix_table_size: crate::jelly::MAX_PREFIX_TABLE,
+        max_datatype_table_size: crate::jelly::MAX_DATATYPE_TABLE,
+        version: 3,
+        ..Default::default()
+    });
+    assert_eq!(bytes.len(), 19);
+    let (outcome, peak) = peaks::peak(|| decode_jelly(&bytes, limits(), ARG));
+    assert!(outcome.unwrap().quads.is_empty());
+    // One slot per declared entry was 20,737 of 24 bytes each, about 486 KiB.
+    assert!(peak < 64 << 10, "held {peak} bytes at the peak");
+}
+
+#[cfg(feature = "rdf-12")]
+#[test]
+fn a_triple_term_is_counted_once() {
+    let n = |s: &str| NamedNode::new(s).unwrap();
+    let nodes = |levels: usize| {
+        let quad = Quad::new(
+            n("urn:s"),
+            n("urn:p"),
+            oxrdf::Term::Triple(Box::new(nested_triple(levels))),
+            GraphName::DefaultGraph,
+        );
+        let mut decoder = JellyDecoder::new(limits(), ARG);
+        let quads = decoder
+            .feed(&encode_jelly(Physical::Triples, [&quad]).unwrap())
+            .unwrap();
+        assert_eq!(quads, vec![quad]);
+        decoder.nodes()
+    };
+    // Subject, predicate, the triple term and its three parts.
+    assert_eq!(nodes(1), 6);
+    // Subject, predicate, then ten triple terms of three each, and the last object.
+    assert_eq!(nodes(10), 33);
+    let quads: Vec<Quad> = (0..115_000)
+        .map(|i| {
+            Quad::new(
+                n("urn:s"),
+                n("urn:p"),
+                oxrdf::Term::Triple(Box::new(oxrdf::Triple::new(
+                    n("urn:a"),
+                    n("urn:b"),
+                    Literal::new_simple_literal(i.to_string()),
+                ))),
+                GraphName::DefaultGraph,
+            )
+        })
+        .collect();
+    let bytes = encode_jelly(Physical::Triples, &quads).unwrap();
+    assert_eq!(
+        decode_jelly(&bytes, limits(), ARG)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .quads
+            .len(),
+        115_000
+    );
+}
+
+#[test]
+fn what_a_batch_holds_for_its_values_is_given_back() {
+    const BATCHES: usize = 100;
+    let mut bytes = options_frame(options(1));
+    for _ in 0..BATCHES {
+        bytes.extend(batch_frame(RdfColumnBatch {
+            row_count: 1,
+            names: names(&["urn:s", "urn:p", "urn:o"]),
+            subjects: iris(&[1]),
+            predicates: iris(&[2]),
+            objects: iris(&[3]),
+            ..Default::default()
+        }));
+    }
+    let quad = Quad::new(
+        NamedNode::new("urn:s").unwrap(),
+        NamedNode::new("urn:p").unwrap(),
+        NamedNode::new("urn:o").unwrap(),
+        GraphName::DefaultGraph,
+    );
+    let mut total = crate::ParsedBytes::new(usize::MAX);
+    for _ in 0..BATCHES {
+        total.add_quad(&quad).unwrap();
+    }
+    // The statements' own total, and the run values of one batch: three names of 5 bytes.
+    let exact = total.bytes() + 15;
+    let read = decode_jelly(&bytes, limits().with_parsed_bytes(exact), ARG).unwrap();
+    assert_eq!(read.quads.len(), BATCHES);
+    let e = err(decode_jelly(
+        &bytes,
+        limits().with_parsed_bytes(exact - 1),
+        ARG,
+    ));
+    assert!(e.contains("JellyLimits::parsed_bytes"), "{e}");
+}
