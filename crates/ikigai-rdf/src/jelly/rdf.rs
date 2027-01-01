@@ -604,9 +604,11 @@ impl JellyEncoder {
             )));
         }
         if table > MAX_DICTIONARY_BYTES {
-            return Err(over(
-                "would have a statement naming more than MAX_DICTIONARY_BYTES of IRIs",
-            ));
+            return Err(over(format!(
+                "would have a statement naming {table} bytes of IRIs, more than the \
+                 {MAX_DICTIONARY_BYTES} a reader's tables hold at once (MAX_DICTIONARY_BYTES). \
+                 Use shorter IRIs, or nest fewer triple terms in one statement"
+            )));
         }
         let mut out = Vec::new();
         if self.rows >= BATCH_ROWS
