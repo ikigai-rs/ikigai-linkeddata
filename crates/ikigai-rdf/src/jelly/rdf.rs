@@ -343,6 +343,16 @@ fn batch_quads(
             format!("row_count {n} is larger than 2^27 - 1 (MAX_ROW_COUNT)"),
         ));
     }
+    // Each row is counted at this price when its statement is built. Refuse a batch that cannot
+    // fit before its values are, so many short values hold no more than the limit.
+    if held
+        .bytes()
+        .saturating_add((n as usize).saturating_mul(crate::TRIPLE_COST))
+        > held.max()
+    {
+        budget.take(u64::from(n))?;
+        return Err(parsed_over(held.max()));
+    }
     stream.dict.apply(Table::Names, &mut b.names, arg)?;
     stream.dict.apply(Table::Prefixes, &mut b.prefixes, arg)?;
     stream.dict.apply(Table::Datatypes, &mut b.datatypes, arg)?;
@@ -506,6 +516,9 @@ pub struct JellyEncoder {
     rows: usize,
     bytes: usize,
     options_sent: bool,
+    /// The most the datatype table has held since the batch began: a reader applies a batch's
+    /// names first, while the datatypes this batch replaces still count.
+    datatypes_peak: usize,
 }
 
 impl JellyEncoder {
@@ -528,6 +541,7 @@ impl JellyEncoder {
             rows: 0,
             bytes: 0,
             options_sent: false,
+            datatypes_peak: 0,
         }
     }
 
@@ -577,6 +591,11 @@ impl JellyEncoder {
                  larger JellyLimits::frame_bytes for both ends"
             )));
         }
+        if table > MAX_DICTIONARY_BYTES {
+            return Err(over(
+                "would have a statement naming more than MAX_DICTIONARY_BYTES of IRIs",
+            ));
+        }
         let mut out = Vec::new();
         if self.rows >= BATCH_ROWS
             || self.bytes + size > room
@@ -587,11 +606,14 @@ impl JellyEncoder {
         }
         // A reader refuses tables that hold more than MAX_DICTIONARY_BYTES together. Before they
         // would, the stream options are stated again, which empties the tables on both ends.
-        if self.names.bytes() + self.datatypes.bytes() + table > MAX_DICTIONARY_BYTES {
+        if self.names.bytes() + self.datatypes_peak.max(self.datatypes.bytes()) + table
+            > MAX_DICTIONARY_BYTES
+        {
             self.flush(&mut out);
             self.names = DictionaryEncoder::new(NAME_TABLE);
             self.datatypes = DictionaryEncoder::new(DATATYPE_TABLE);
             self.options_sent = false;
+            self.datatypes_peak = 0;
         }
         let columns = if self.physical == Physical::Quads {
             4
@@ -603,6 +625,7 @@ impl JellyEncoder {
         }
         self.rows += 1;
         self.bytes += size;
+        self.datatypes_peak = self.datatypes_peak.max(self.datatypes.bytes());
         Ok(out)
     }
 
@@ -648,6 +671,7 @@ impl JellyEncoder {
             });
             self.rows = 0;
             self.bytes = 0;
+            self.datatypes_peak = self.datatypes.bytes();
         }
         if frame.rows.is_empty() && frame.columns.is_none() {
             return;

@@ -98,13 +98,14 @@ pub const MIN_NAME_TABLE: u32 = 128;
 struct Lookup {
     what: &'static str,
     limit: &'static str,
-    entries: Vec<Option<String>>,
+    size: u32,
+    entries: HashMap<u32, String>,
     last_id: u32,
 }
 
 impl Lookup {
     fn size(&self) -> u32 {
-        (self.entries.len() - 1) as u32
+        self.size
     }
 
     fn get(&self, id: u32, arg: &str) -> Result<&str> {
@@ -118,7 +119,7 @@ impl Lookup {
                 ),
             ));
         }
-        self.entries[id as usize].as_deref().ok_or_else(|| {
+        self.entries.get(&id).map(String::as_str).ok_or_else(|| {
             malformed(
                 arg,
                 format!("{} id {id} refers to an empty lookup entry", self.what),
@@ -192,7 +193,8 @@ impl Dictionaries {
         let table = |what, limit, size: u32| Lookup {
             what,
             limit,
-            entries: vec![None; size as usize + 1],
+            size,
+            entries: HashMap::new(),
             last_id: 0,
         };
         Ok(Dictionaries {
@@ -256,7 +258,7 @@ impl Dictionaries {
                         value.len()
                     )));
                 }
-                let old = lookup.entries[id as usize].as_ref().map_or(0, String::len);
+                let old = lookup.entries.get(&id).map_or(0, String::len);
                 let bytes = self.bytes - old + value.len();
                 if bytes > MAX_DICTIONARY_BYTES {
                     return Err(over(format!(
@@ -265,7 +267,7 @@ impl Dictionaries {
                     )));
                 }
                 self.bytes = bytes;
-                lookup.entries[id as usize] = Some(std::mem::take(value));
+                lookup.entries.insert(id, std::mem::take(value));
                 lookup.last_id = id;
                 id = id.saturating_add(1);
             }
@@ -452,7 +454,12 @@ pub fn decode_column(
     ];
     let values = merge(lists, &kinds, arg)?;
     let cells = layout(values.len(), &layouts, n as usize, arg)?;
+    // A triple term's parts were counted as it was built: count them again from its second cell.
+    let mut last = None;
     for index in cells.iter().flatten() {
+        if last.replace(*index) != Some(*index) {
+            continue;
+        }
         let extra = weight(values[*index as usize].as_ref()) - 1;
         if extra > 0 {
             budget.take(extra)?;
