@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## ikigai-sparql 0.7.4
 
 - Per-query SPARQL endpoints accept `dataset=listed` to query only the sources in `graph=`, without the bundled vocabulary. Omitting it preserves the existing vocabulary-inclusive default.
 
