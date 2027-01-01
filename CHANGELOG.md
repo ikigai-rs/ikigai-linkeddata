@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- ikigai-rdf: an opt-in `jelly` feature, off by default, with a bounded codec for Jelly-RDF 1.2 (version tag 3) in `ikigai_rdf::jelly`. It reads and writes delimited `FLAT` streams of triples (`TRIPLES`) and quads (`QUADS`): `decode_jelly` and `JellyDecoder` (frame by frame), `encode_jelly` and `JellyEncoder`. Triple terms and directional language strings are kept with the `rdf-12` feature and refused without it. Version tags 1 and 2, `GRAPHS`, `MESSAGES` streams and the 1.0/1.1 options are refused by name. Every bound is a named constant checked before memory is reserved for it: frame bytes, length prefixes, protobuf nesting and triple terms (`MAX_TURTLE_NESTING`, checked without recursion before prost runs), dictionary entries and bytes, IRI and literal lengths, row counts, the RDF terms produced across frames, and what the statements hold (`ParsedBytes`). The decoder says whether it stopped between frames or inside one; only the transport can say whether a stream that stopped between frames was complete. The term, dictionary and column codec (`jelly::terms`) is one module, for Jelly-SPARQL and Jelly-Patch to reuse. No face or media type uses it yet. The schema and the test vectors are from jelly-protobuf `9cf75ff`, under the Apache License 2.0 (see `NOTICE`).
+
 ## ikigai-sparql 0.7.4
 
 - Per-query SPARQL endpoints accept `dataset=listed` to query only the sources in `graph=`, without the bundled vocabulary. Omitting it preserves the existing vocabulary-inclusive default.

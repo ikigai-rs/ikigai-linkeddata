@@ -54,6 +54,8 @@
 //! The dictionaries, terms and columns are in one module, [`terms`], which the Jelly-SPARQL and
 //! Jelly-Patch codecs are to reuse rather than copy: see that module.
 
+/// The Jelly-RDF schema as prost generated it, unedited (see `jelly-proto/SOURCE.md`).
+#[allow(clippy::all, clippy::pedantic)]
 pub mod proto;
 mod rdf;
 pub mod terms;

@@ -650,7 +650,7 @@ fn merge(lists: [Vec<Term>; 4], kinds: &[u8], arg: &str) -> Result<Vec<Term>> {
             format!("kinds has {} bytes for {total} values", kinds.len()),
         ));
     }
-    if total % 4 != 0 && kinds[kinds.len() - 1] >> (2 * (total % 4)) != 0 {
+    if !total.is_multiple_of(4) && kinds[kinds.len() - 1] >> (2 * (total % 4)) != 0 {
         return Err(malformed(
             arg,
             "the unused bits of the last byte of kinds are not 0",
@@ -857,7 +857,7 @@ impl ColumnEncoder {
             _ => return Err(rdf12_unsupported()),
         };
         self.used[kind] = true;
-        if self.values % 4 == 0 {
+        if self.values.is_multiple_of(4) {
             self.kinds.push(0);
         }
         let last = self.kinds.len() - 1;

@@ -102,7 +102,11 @@ fn canonical(quads: impl IntoIterator<Item = Quad>) -> Dataset {
 fn expected(case: &Path) -> Option<Dataset> {
     let mut quads = Vec::new();
     let mut found = false;
-    let mut files: Vec<_> = std::fs::read_dir(case).unwrap().flatten().map(|e| e.path()).collect();
+    let mut files: Vec<_> = std::fs::read_dir(case)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     files.sort();
     for path in files {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -130,12 +134,20 @@ const NOT_SUPPORTED: &[(&str, &str)] = &[(
 #[test]
 fn the_pinned_jelly_1_2_vectors() {
     let root = vectors().join("v1_2/from_jelly");
-    let mut dirs: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).collect();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     dirs.retain(|d| d.is_dir());
     dirs.sort();
     let (mut passed, mut refused, mut unsupported, mut failures) = (0, 0, Vec::new(), Vec::new());
     for dir in dirs {
-        let mut cases: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        let mut cases: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
         cases.sort();
         for case in cases {
             let name = format!(
@@ -179,7 +191,12 @@ fn the_pinned_jelly_1_2_vectors() {
     for u in &unsupported {
         eprintln!("  {u}");
     }
-    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
     assert!(passed > 0 && refused > 0);
     // Every positive case reported unsupported is a MESSAGES stream, the non-delimited frame,
     // or RDF 1.2 terms in a build without `rdf-12`. A negative case refused as unsupported is
@@ -215,7 +232,10 @@ fn version_tags_1_and_2_are_refused_explicitly() {
         let mut o = options(1);
         o.version = tag;
         let e = err(decode_jelly(&options_frame(o), limits(), ARG));
-        assert!(e.contains(&format!("version tag {tag}")) && e.contains("Jelly-RDF 1.2"), "{e}");
+        assert!(
+            e.contains(&format!("version tag {tag}")) && e.contains("Jelly-RDF 1.2"),
+            "{e}"
+        );
     }
     let mut o = options(1);
     o.version = 4;
@@ -224,10 +244,13 @@ fn version_tags_1_and_2_are_refused_explicitly() {
 
 #[test]
 fn unsupported_options_are_refused_not_flattened() {
-    let cases: [(&str, fn(&mut RdfStreamOptions)); 5] = [
+    type Change = fn(&mut RdfStreamOptions);
+    let cases: [(&str, Change); 5] = [
         ("GRAPHS", |o| o.physical_type = 3),
         ("MESSAGES", |o| o.stream_type = 1),
-        ("generalized_statements", |o| o.generalized_statements = true),
+        ("generalized_statements", |o| {
+            o.generalized_statements = true
+        }),
         ("rdf_star", |o| o.rdf_star = true),
         ("logical_type", |o| o.logical_type = 1),
     ];
@@ -252,20 +275,49 @@ fn sample(named: bool) -> Vec<Quad> {
     };
     let mut quads = vec![
         Quad::new(n("urn:s"), n("urn:p"), n("urn:o"), g("urn:g")),
-        Quad::new(BlankNode::new("b1").unwrap(), n("urn:p"), Literal::new_simple_literal("plain"), GraphName::DefaultGraph),
-        Quad::new(n("urn:s"), n("urn:p"), Literal::new_typed_literal("5", n("http://www.w3.org/2001/XMLSchema#integer")), g("urn:g2")),
-        Quad::new(n("urn:s"), n("urn:q"), Literal::new_language_tagged_literal("hallo", "de").unwrap(), GraphName::DefaultGraph),
-        Quad::new(n("urn:s"), n("urn:q"), BlankNode::new("b1").unwrap(), g("urn:g")),
+        Quad::new(
+            BlankNode::new("b1").unwrap(),
+            n("urn:p"),
+            Literal::new_simple_literal("plain"),
+            GraphName::DefaultGraph,
+        ),
+        Quad::new(
+            n("urn:s"),
+            n("urn:p"),
+            Literal::new_typed_literal("5", n("http://www.w3.org/2001/XMLSchema#integer")),
+            g("urn:g2"),
+        ),
+        Quad::new(
+            n("urn:s"),
+            n("urn:q"),
+            Literal::new_language_tagged_literal("hallo", "de").unwrap(),
+            GraphName::DefaultGraph,
+        ),
+        Quad::new(
+            n("urn:s"),
+            n("urn:q"),
+            BlankNode::new("b1").unwrap(),
+            g("urn:g"),
+        ),
     ];
     if named {
-        quads.push(Quad::new(n("urn:s"), n("urn:p"), n("urn:o"), BlankNode::new("gb").unwrap()));
+        quads.push(Quad::new(
+            n("urn:s"),
+            n("urn:p"),
+            n("urn:o"),
+            BlankNode::new("gb").unwrap(),
+        ));
     }
     quads
 }
 
 #[test]
 fn triples_and_quads_round_trip() {
-    for (physical, named) in [(Physical::Triples, false), (Physical::Quads, true), (Physical::Quads, false)] {
+    for (physical, named) in [
+        (Physical::Triples, false),
+        (Physical::Quads, true),
+        (Physical::Quads, false),
+    ] {
         let quads = sample(named);
         let bytes = encode_jelly(physical, &quads).unwrap();
         let back = decode_jelly(&bytes, limits(), ARG).unwrap();
@@ -282,7 +334,10 @@ fn many_statements_round_trip_across_frames_and_table_reuse() {
             Quad::new(
                 NamedNode::new(format!("urn:s:{i}")).unwrap(),
                 NamedNode::new(format!("urn:p:{}", i % 7)).unwrap(),
-                Literal::new_typed_literal(i.to_string(), NamedNode::new(format!("urn:dt:{}", i % 50)).unwrap()),
+                Literal::new_typed_literal(
+                    i.to_string(),
+                    NamedNode::new(format!("urn:dt:{}", i % 50)).unwrap(),
+                ),
                 GraphName::DefaultGraph,
             )
         })
@@ -335,17 +390,32 @@ fn nested_triple(levels: usize) -> oxrdf::Triple {
 fn rdf_1_2_terms_round_trip_under_rdf_12() {
     let n = |s: &str| NamedNode::new(s).unwrap();
     let quads = vec![
-        Quad::new(n("urn:s"), n("urn:p"), oxrdf::Term::Triple(Box::new(nested_triple(5))), GraphName::DefaultGraph),
         Quad::new(
             n("urn:s"),
             n("urn:p"),
-            Literal::new_directional_language_tagged_literal("שלום", "he", oxrdf::BaseDirection::Rtl).unwrap(),
+            oxrdf::Term::Triple(Box::new(nested_triple(5))),
+            GraphName::DefaultGraph,
+        ),
+        Quad::new(
+            n("urn:s"),
+            n("urn:p"),
+            Literal::new_directional_language_tagged_literal(
+                "שלום",
+                "he",
+                oxrdf::BaseDirection::Rtl,
+            )
+            .unwrap(),
             GraphName::DefaultGraph,
         ),
     ];
     let bytes = encode_jelly(Physical::Quads, &quads).unwrap();
     assert_eq!(decode_jelly(&bytes, limits(), ARG).unwrap().quads, quads);
-    let too_deep = Quad::new(n("urn:s"), n("urn:p"), oxrdf::Term::Triple(Box::new(nested_triple(65))), GraphName::DefaultGraph);
+    let too_deep = Quad::new(
+        n("urn:s"),
+        n("urn:p"),
+        oxrdf::Term::Triple(Box::new(nested_triple(65))),
+        GraphName::DefaultGraph,
+    );
     assert!(err(encode_jelly(Physical::Quads, [&too_deep])).contains("MAX_TURTLE_NESTING"));
 }
 
@@ -398,7 +468,10 @@ fn a_cut_at_every_byte_is_refused_inside_a_frame_and_indistinguishable_at_a_boun
             d.finish().unwrap();
         } else {
             fed.unwrap();
-            assert!(matches!(d.position(), Position::InsideFrame { .. }), "cut at {cut}");
+            assert!(
+                matches!(d.position(), Position::InsideFrame { .. }),
+                "cut at {cut}"
+            );
             assert!(err(d.finish()).contains("cut off"), "cut at {cut}");
         }
     }
@@ -418,7 +491,10 @@ fn malformed_length_prefixes_are_refused_before_any_frame_is_read() {
     let e = err(decode_jelly(&prefix, limits(), ARG));
     assert!(e.contains("MAX_FRAME_BYTES"), "{e}");
     // A host's smaller cap.
-    let small = JellyLimits { frame_bytes: 8, ..limits() };
+    let small = JellyLimits {
+        frame_bytes: 8,
+        ..limits()
+    };
     assert!(err(decode_jelly(&one_triple(), small, ARG)).contains("8 allowed"));
     // A malformed varint inside a frame.
     let e = err(decode_jelly(&[3, 0x08, 0xff, 0xff], limits(), ARG));
@@ -428,7 +504,11 @@ fn malformed_length_prefixes_are_refused_before_any_frame_is_read() {
 #[test]
 fn missing_state_is_refused() {
     // A batch before any options.
-    let e = err(decode_jelly(&batch_frame(RdfColumnBatch::default()), limits(), ARG));
+    let e = err(decode_jelly(
+        &batch_frame(RdfColumnBatch::default()),
+        limits(),
+        ARG,
+    ));
     assert!(e.contains("before any stream options"), "{e}");
     // A name id that was never declared.
     let mut bytes = options_frame(options(1));
@@ -526,16 +606,32 @@ fn a_long_name_repeated_by_reference_is_bounded_by_what_it_holds_not_by_input_si
         }),
         ..Default::default()
     }));
-    assert!(bytes.len() < MAX_IRI_BYTES + 200, "the input is about one name: {}", bytes.len());
+    assert!(
+        bytes.len() < MAX_IRI_BYTES + 200,
+        "the input is about one name: {}",
+        bytes.len()
+    );
     // What it holds: 1,000 triples of two long names each.
     let held = rows as usize * (TRIPLE_COST + 2 * long.len());
     assert!(held > 100 * bytes.len());
-    let small = JellyLimits { parsed_bytes: 16 << 20, ..limits() };
+    let small = JellyLimits {
+        parsed_bytes: 16 << 20,
+        ..limits()
+    };
     let e = err(decode_jelly(&bytes, small, ARG));
-    assert!(e.contains("once parsed") && e.contains(&(16usize << 20).to_string()), "{e}");
+    assert!(
+        e.contains("once parsed") && e.contains(&(16usize << 20).to_string()),
+        "{e}"
+    );
     // Under a larger limit the same stream decodes in full.
-    let large = JellyLimits { parsed_bytes: held + rows as usize * 64, ..limits() };
-    assert_eq!(decode_jelly(&bytes, large, ARG).unwrap().quads.len(), rows as usize);
+    let large = JellyLimits {
+        parsed_bytes: held + rows as usize * 64,
+        ..limits()
+    };
+    assert_eq!(
+        decode_jelly(&bytes, large, ARG).unwrap().quads.len(),
+        rows as usize
+    );
 }
 
 /// A huge row count is counted against the node limit before its cells are allocated.
@@ -556,7 +652,10 @@ fn a_huge_row_count_is_refused_before_allocation() {
     let e = err(decode_jelly(&bytes, limits(), ARG));
     assert!(e.contains("RDF terms") && e.contains("1000000"), "{e}");
     // Across frames: many small batches add up, in checked arithmetic.
-    let tiny = JellyLimits { nodes: 30, ..limits() };
+    let tiny = JellyLimits {
+        nodes: 30,
+        ..limits()
+    };
     let mut bytes = one_triple();
     for _ in 0..20 {
         bytes.extend(batch_frame(RdfColumnBatch {
@@ -579,7 +678,11 @@ fn a_huge_row_count_is_refused_before_allocation() {
 
 #[test]
 fn oversized_tables_are_refused_by_name() {
-    for (field, limit) in [(9, "MAX_NAME_TABLE"), (10, "MAX_PREFIX_TABLE"), (11, "MAX_DATATYPE_TABLE")] {
+    for (field, limit) in [
+        (9, "MAX_NAME_TABLE"),
+        (10, "MAX_PREFIX_TABLE"),
+        (11, "MAX_DATATYPE_TABLE"),
+    ] {
         let mut o = options(1);
         match field {
             9 => o.max_name_table_size = 1 << 20,
@@ -604,7 +707,10 @@ fn dictionary_bytes_and_iri_lengths_are_bounded() {
     for frame in 0..10u32 {
         let values = vec![name.clone(); 14];
         bytes.extend(batch_frame(RdfColumnBatch {
-            names: vec![RdfLookupEntryPacked { id: frame * 14 + 1, values }],
+            names: vec![RdfLookupEntryPacked {
+                id: frame * 14 + 1,
+                values,
+            }],
             ..Default::default()
         }));
     }
@@ -686,7 +792,9 @@ const PROBE: &str = "IKIGAI_JELLY_DEPTH_PROBE";
 /// A TRIPLES stream whose one object is a triple term nested `levels` deep.
 fn deep_stream(levels: usize) -> Vec<u8> {
     // RdfTripleTerm: s_iri (1) = {name_id 1}, p_iri (5) = {name_id 1}, o_iri (9) or o_triple_term (12).
-    let leaf: Vec<u8> = vec![0x0a, 0x02, 0x10, 0x01, 0x2a, 0x02, 0x10, 0x01, 0x4a, 0x02, 0x10, 0x01];
+    let leaf: Vec<u8> = vec![
+        0x0a, 0x02, 0x10, 0x01, 0x2a, 0x02, 0x10, 0x01, 0x4a, 0x02, 0x10, 0x01,
+    ];
     let mut term = leaf;
     for _ in 1..levels {
         let mut outer = vec![0x0a, 0x02, 0x10, 0x01, 0x2a, 0x02, 0x10, 0x01, 0x62];
@@ -725,10 +833,12 @@ fn depth_probe_child() {
     let levels: usize = levels.parse().unwrap();
     let outcome = std::thread::Builder::new()
         .stack_size(2 << 20)
-        .spawn(move || match decode_jelly(&deep_stream(levels), limits(), ARG) {
-            Ok(d) => format!("ok {}", d.quads.len()),
-            Err(e) => format!("err {}", e.to_string().replace('\n', " ")),
-        })
+        .spawn(
+            move || match decode_jelly(&deep_stream(levels), limits(), ARG) {
+                Ok(d) => format!("ok {}", d.quads.len()),
+                Err(e) => format!("err {}", e.to_string().replace('\n', " ")),
+            },
+        )
         .unwrap()
         .join()
         .unwrap();
@@ -738,7 +848,12 @@ fn depth_probe_child() {
 
 fn probe(levels: usize) -> String {
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "depth_probe_child", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "depth_probe_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(PROBE, levels.to_string())
         .output()
         .unwrap();
@@ -758,7 +873,9 @@ fn triple_terms_nested_past_64_are_refused_on_a_2_mib_thread() {
     for levels in [65, 1_000, 50_000] {
         let outcome = probe(levels);
         assert!(
-            outcome.starts_with("err") && outcome.contains("MAX_TURTLE_NESTING") && outcome.contains("64"),
+            outcome.starts_with("err")
+                && outcome.contains("MAX_TURTLE_NESTING")
+                && outcome.contains("64"),
             "{levels}: {outcome}"
         );
     }
