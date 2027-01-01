@@ -75,7 +75,7 @@ for path, pkg in sorted(lock["packages"].items()):
 json.dump(out, sys.stdout, indent=1)
 PY
 
-JELLY_NODE_MODULES="$WORK/npm/node_modules" "$WORK/venv/bin/python" -I "$DIR/interop.py" "$DIR" "$WORK/versions.json" \
+JELLY_INTEROP_WORK_DIR="$WORK/run" JELLY_NODE_MODULES="$WORK/npm/node_modules" "$WORK/venv/bin/python" -I "$DIR/interop.py" "$DIR" "$WORK/versions.json" \
   "rust=$RUST_BIN" \
   "pyjelly=$WORK/venv/bin/python -I $DIR/pyjelly_side.py" \
   "rdfjs=$NODE $DIR/rdfjs_side.mjs"

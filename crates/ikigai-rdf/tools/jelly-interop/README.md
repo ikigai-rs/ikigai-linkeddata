@@ -28,7 +28,10 @@ The script does everything:
 
 Nothing is installed for the whole machine, and `.work/` is ignored by git.
 `JELLY_INTEROP_WORK` moves `.work/` elsewhere, and `PYTHON` chooses the interpreter. The
-script prints one line: the number of round trips and how many show a difference.
+script prints one line: the number of round trips and how many checks failed. It exits 1, and
+names each on stderr, when a round trip differs or did not run, when a reader takes a stream cut
+inside a frame for a whole one, or when the comparison fails one of its own controls. CI runs it
+on every change (`jelly-interop` in `.github/workflows/ci.yml`).
 
 ## What is covered
 

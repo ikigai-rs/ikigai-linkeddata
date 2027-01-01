@@ -391,8 +391,29 @@ def main():
         json.dump(results, f, indent=1, ensure_ascii=False, sort_keys=True)
         f.write("\n")
     write_markdown(out_dir, results)
-    bad = [r for r in results["round_trips"] if not str(r.get("isomorphic", "")).startswith("yes") or not r.get("frames_match")]
-    print(f"{len(results['round_trips'])} round trips, {len(bad)} with a difference; see RESULTS.md")
+    failed = failures(results, len(sides))
+    for line in failed:
+        print(f"FAILED: {line}", file=sys.stderr)
+    print(f"{len(results['round_trips'])} round trips, {len(failed)} failed checks; see RESULTS.md")
+    return 1 if failed else 0
+
+
+def failures(results, sides):
+    """What makes this run a failed gate: a control of the comparison that does not hold, a
+    round trip or a cut that did not run, one that differs, or a cut inside a frame that a
+    reader takes for a whole stream."""
+    pairs = sides * (sides - 1)
+    out = [f"control: {c['control']}" for c in results["comparison_controls"] if not c["pass"]]
+    for what, want in (("round_trips", len(CORPORA) * pairs), ("cuts", 2 * pairs)):
+        if len(results[what]) != want:
+            out.append(f"{what}: {len(results[what])} ran, {want} expected")
+    for r in results["round_trips"]:
+        if not str(r.get("isomorphic", "")).startswith("yes") or not r.get("frames_match"):
+            out.append(f"{r['corpus']}, written by {r['writer']}, read by {r['reader']}")
+    for c in results["cuts"]:
+        if c["cut"] == "inside frame 2" and c["outcome"] != "refused":
+            out.append(f"cut inside a frame, written by {c['writer']}, read by {c['reader']}")
+    return out
 
 
 def write_markdown(out_dir, results):
@@ -444,4 +465,4 @@ def esc(s):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
