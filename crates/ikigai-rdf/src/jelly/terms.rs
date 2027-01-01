@@ -17,7 +17,9 @@
 //!   recurse through `RdfTriple`, so it must extend `super::wire::preflight_frame`'s schema walk to
 //!   its messages before prost decodes them.
 //!
-//! Every bound is checked before the memory it bounds is reserved.
+//! A counting allocator in `src/jelly/tests.rs` shows that a copy a reference makes is counted
+//! against [`ParsedBytes`] before it is made, that more run values than rows are refused before
+//! any is built, and that a declared table holds nothing until its entries are used.
 
 use super::proto::{rdf_literal, RdfColumn, RdfLiteral, RdfLookupEntryPacked};
 #[cfg(feature = "rdf-12")]

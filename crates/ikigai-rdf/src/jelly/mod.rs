@@ -17,14 +17,19 @@
 //! that is refused returns nothing from the frame it failed in. Where a test measures it with a
 //! counting allocator (`src/jelly/tests.rs`), a bound is checked before the memory it bounds is
 //! reserved: the copies a dictionary reference makes of a name, datatype, language tag or label,
-//! names inside triple terms, a huge row count, and more run values than rows. Nesting is
+//! names inside triple terms, a huge row count, more run values than rows, a batch of many short
+//! values (refused at [`TRIPLE_COST`](crate::TRIPLE_COST) a row before its values are built),
+//! and the tables a stream's options declare (held only once used). Nesting is
 //! checked before any recursion. The other bounds are checked when the value they bound is
 //! read, which prost has already allocated within [`MAX_DECODED_FRAME_BYTES`].
 //!
-//! With the defaults a stream may hold about 150,000 small triples (64 MiB of
-//! [`JellyLimits::parsed_bytes`], at 256 bytes per statement and its names), and a literal of at
+//! With the defaults a stream may hold 64 MiB of [`JellyLimits::parsed_bytes`], at 256 bytes per
+//! statement and its names: 200,000 triples of short names are read and 300,000 refused (a test
+//! says so), fewer with longer names. A literal may be at
 //! most 1 MiB ([`MAX_LITERAL_BYTES`]). A host raises them with [`JellyLimits`]'s setters; a
-//! larger literal raises the frame limit with it.
+//! larger literal raises the frame limit with it. The default writer stops near 512 KiB: it puts
+//! one statement in at most half of [`JellyLimits::frame_bytes`], so to write a literal of up to
+//! 1 MiB, raise `frame_bytes` (or `literal_bytes`, which raises it too) on both ends.
 //!
 //! | Limit | Bounds |
 //! |---|---|
@@ -118,7 +123,9 @@ pub const MAX_DICTIONARY_BYTES: usize = 8 << 20;
 pub const MAX_IRI_BYTES: usize = 64 << 10;
 
 /// The longest lexical form of a literal accepted by default: 1 MiB. A host may choose another
-/// in [`JellyLimits::literal_bytes`].
+/// in [`JellyLimits::literal_bytes`]. The default writer stops near 512 KiB, because one
+/// statement may fill at most half of [`JellyLimits::frame_bytes`]; raise that setting on both
+/// ends to write longer literals.
 pub const MAX_LITERAL_BYTES: usize = 1 << 20;
 
 /// The most statements one batch may declare: 2^27 - 1, as the specification sets.

@@ -505,6 +505,13 @@ const TERM_OVERHEAD: usize = 24;
 /// [`JellyLimits::frame_bytes`]. The first carries the stream options, and they are stated again
 /// whenever the tables would otherwise hold more than
 /// [`MAX_DICTIONARY_BYTES`](super::MAX_DICTIONARY_BYTES), which empties them.
+///
+/// What it accepts, a [`JellyDecoder`] with the same limits reads back, for each statement and
+/// each frame, but not for the totals: the encoder does not count [`JellyLimits::nodes`] or
+/// [`JellyLimits::parsed_bytes`], so a long stream can be written and then refused (300,000
+/// small triples are, at the defaults). It also needs valid terms: oxrdf's `new_unchecked`
+/// constructors can build terms the reader refuses, and a language tag is read back in lower
+/// case.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct JellyEncoder {
@@ -549,10 +556,15 @@ impl JellyEncoder {
     ///
     /// # Errors
     ///
-    /// `Error::InvalidArgument` for a named graph in a `TRIPLES` stream; `Error::OverBudget` for
-    /// one statement larger than a frame or nesting triple terms past
-    /// [`MAX_TURTLE_NESTING`](crate::MAX_TURTLE_NESTING); `Error::Unsupported` for RDF 1.2
-    /// terms without `rdf-12`.
+    /// `Error::InvalidArgument` for a named graph in a `TRIPLES` stream, and for a literal typed
+    /// `rdf:langString` or `rdf:dirLangString` with no language tag. `Error::OverBudget` for an
+    /// IRI longer than [`MAX_IRI_BYTES`](super::MAX_IRI_BYTES); a literal longer than
+    /// [`JellyLimits::literal_bytes`]; one statement larger than half of
+    /// [`JellyLimits::frame_bytes`]; one statement naming more than
+    /// [`MAX_DICTIONARY_BYTES`](super::MAX_DICTIONARY_BYTES) of IRIs, too large for the tables;
+    /// and triple terms nested past [`MAX_TURTLE_NESTING`](crate::MAX_TURTLE_NESTING).
+    /// `Error::Unsupported` for RDF 1.2 terms without `rdf-12`. After a refusal the encoder is
+    /// unchanged and may go on.
     pub fn push<'a>(&mut self, quad: impl Into<QuadRef<'a>>) -> Result<Vec<u8>> {
         let quad = quad.into();
         if self.physical == Physical::Triples && !quad.graph_name.is_default_graph() {

@@ -89,8 +89,24 @@ fn err(result: ikigai_core::Result<impl std::fmt::Debug>) -> String {
 
 // ------------------------------------------------------------------------- the pinned vectors
 
-fn vectors() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/jelly-vectors")
+/// The vendored vectors, or `None` in the published package, which leaves them out to stay
+/// small: there the tests that read them pass without reading them. In a checkout of the
+/// repository, told apart by the workspace manifest two directories up, which the package does
+/// not have, a missing folder is a failure.
+fn vectors() -> Option<PathBuf> {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = crate_dir.join("tests/jelly-vectors");
+    if dir.is_dir() {
+        return Some(dir);
+    }
+    let workspace = crate_dir.join("../../Cargo.toml");
+    assert!(
+        !workspace.is_file(),
+        "{} is missing from this checkout of the repository",
+        dir.display()
+    );
+    eprintln!("skipped: the Jelly vectors are not in the published package");
+    None
 }
 
 fn canonical(quads: impl IntoIterator<Item = Quad>) -> Dataset {
@@ -133,7 +149,10 @@ const NOT_SUPPORTED: &[(&str, &str)] = &[(
 /// statements, or be refused as unsupported and reported; a negative one must be refused.
 #[test]
 fn the_pinned_jelly_1_2_vectors() {
-    let root = vectors().join("v1_2/from_jelly");
+    let Some(vectors) = vectors() else {
+        return;
+    };
+    let root = vectors.join("v1_2/from_jelly");
     let mut dirs: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
         .flatten()
@@ -241,9 +260,16 @@ fn the_pinned_jelly_1_2_vectors() {
 /// Version tags 1 and 2 (Jelly-RDF 1.0 and 1.1) are refused by name, never read as tag 3.
 #[test]
 fn version_tags_1_and_2_are_refused_explicitly() {
-    let root = vectors().join("v1_1/triples_rdf_1_1");
     let mut seen = 0;
-    for case in std::fs::read_dir(root).unwrap().flatten() {
+    let cases = match vectors() {
+        Some(vectors) => std::fs::read_dir(vectors.join("v1_1/triples_rdf_1_1"))
+            .unwrap()
+            .flatten()
+            .collect(),
+        None => Vec::new(),
+    };
+    let packaged = cases.is_empty();
+    for case in cases {
         if !case.file_name().to_string_lossy().starts_with("pos_") {
             continue;
         }
@@ -255,7 +281,7 @@ fn version_tags_1_and_2_are_refused_explicitly() {
             seen += 1;
         }
     }
-    assert!(seen > 0);
+    assert!(packaged || seen > 0);
     for tag in [1, 2] {
         let mut o = options(1);
         o.version = tag;
@@ -1608,7 +1634,11 @@ fn short_rows(rows: usize) -> Vec<u8> {
 #[test]
 fn many_short_values_are_refused_before_they_are_built() {
     let bytes = short_rows(250_000);
-    assert!(bytes.len() > 700_000 && bytes.len() < 800_000, "{}", bytes.len());
+    assert!(
+        bytes.len() > 700_000 && bytes.len() < 800_000,
+        "{}",
+        bytes.len()
+    );
     for max in [64 << 10, MIB] {
         let (outcome, peak) =
             peaks::peak(|| decode_jelly(&bytes, limits().with_parsed_bytes(max), ARG));
@@ -1738,4 +1768,60 @@ fn what_a_batch_holds_for_its_values_is_given_back() {
         ARG,
     ));
     assert!(e.contains("JellyLimits::parsed_bytes"), "{e}");
+}
+
+#[test]
+fn the_default_writer_stops_near_512_kib_and_literal_bytes_raises_it() {
+    let p = NamedNode::new("urn:p").unwrap();
+    let quad = Quad::new(
+        p.clone(),
+        p.clone(),
+        Literal::new_simple_literal("l".repeat(MAX_LITERAL_BYTES)),
+        GraphName::DefaultGraph,
+    );
+    let e = err(encode_jelly(Physical::Triples, [&quad]));
+    assert!(e.contains("JellyLimits::frame_bytes"), "{e}");
+    let wide = limits().with_literal_bytes(MAX_LITERAL_BYTES);
+    let mut encoder = JellyEncoder::with_limits(Physical::Triples, wide);
+    let mut bytes = encoder.push(&quad).unwrap();
+    bytes.extend(encoder.finish());
+    assert_eq!(decode_jelly(&bytes, wide, ARG).unwrap().quads, vec![quad]);
+}
+
+/// The writer bounds each statement and frame, not the totals a reader counts.
+#[test]
+fn the_writer_does_not_count_the_totals_a_reader_does() {
+    let quads: Vec<Quad> = (0..300_000)
+        .map(|i| {
+            Quad::new(
+                NamedNode::new(format!("urn:s{i}")).unwrap(),
+                NamedNode::new("urn:p").unwrap(),
+                Literal::new_simple_literal(i.to_string()),
+                GraphName::DefaultGraph,
+            )
+        })
+        .collect();
+    let bytes = encode_jelly(Physical::Triples, &quads).unwrap();
+    let e = err(decode_jelly(&bytes, limits(), ARG));
+    assert!(e.contains("JellyLimits::parsed_bytes"), "{e}");
+    let some = encode_jelly(Physical::Triples, &quads[..200_000]).unwrap();
+    assert_eq!(
+        decode_jelly(&some, limits(), ARG).unwrap().quads.len(),
+        200_000
+    );
+    // A tag built unchecked in upper case comes back in lower case.
+    let p = NamedNode::new("urn:p").unwrap();
+    let upper = Quad::new(
+        p.clone(),
+        p.clone(),
+        Literal::new_language_tagged_literal_unchecked("a", "EN"),
+        GraphName::DefaultGraph,
+    );
+    let read = decode_jelly(
+        &encode_jelly(Physical::Triples, [&upper]).unwrap(),
+        limits(),
+        ARG,
+    )
+    .unwrap();
+    assert_eq!(read.quads[0].object.to_string(), "\"a\"@en");
 }
