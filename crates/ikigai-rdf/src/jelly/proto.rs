@@ -194,10 +194,8 @@ pub struct RdfStreamFrame {
     /// The metadata does not affect the RDF data in any way, treat it
     /// as comments in a text file.
     #[prost(map = "string, bytes", tag = "15")]
-    pub metadata: ::std::collections::HashMap<
-        ::prost::alloc::string::String,
-        ::prost::alloc::vec::Vec<u8>,
-    >,
+    pub metadata:
+        ::std::collections::HashMap<::prost::alloc::string::String, ::prost::alloc::vec::Vec<u8>>,
 }
 /// The contents of a frame in the column layout: a batch of statements, and
 /// the lookup entries and namespace declarations they need.
@@ -851,9 +849,7 @@ impl LogicalStreamType {
             Self::Datasets => "LOGICAL_STREAM_TYPE_DATASETS",
             Self::SubjectGraphs => "LOGICAL_STREAM_TYPE_SUBJECT_GRAPHS",
             Self::NamedGraphs => "LOGICAL_STREAM_TYPE_NAMED_GRAPHS",
-            Self::TimestampedNamedGraphs => {
-                "LOGICAL_STREAM_TYPE_TIMESTAMPED_NAMED_GRAPHS"
-            }
+            Self::TimestampedNamedGraphs => "LOGICAL_STREAM_TYPE_TIMESTAMPED_NAMED_GRAPHS",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -866,9 +862,7 @@ impl LogicalStreamType {
             "LOGICAL_STREAM_TYPE_DATASETS" => Some(Self::Datasets),
             "LOGICAL_STREAM_TYPE_SUBJECT_GRAPHS" => Some(Self::SubjectGraphs),
             "LOGICAL_STREAM_TYPE_NAMED_GRAPHS" => Some(Self::NamedGraphs),
-            "LOGICAL_STREAM_TYPE_TIMESTAMPED_NAMED_GRAPHS" => {
-                Some(Self::TimestampedNamedGraphs)
-            }
+            "LOGICAL_STREAM_TYPE_TIMESTAMPED_NAMED_GRAPHS" => Some(Self::TimestampedNamedGraphs),
             _ => None,
         }
     }

@@ -36,6 +36,8 @@ pub mod algebra;
 mod canonical;
 mod depth;
 mod held;
+#[cfg(feature = "jelly")]
+pub mod jelly;
 mod json_held;
 mod json_scan;
 mod rdfc;
