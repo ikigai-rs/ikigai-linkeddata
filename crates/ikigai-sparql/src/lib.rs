@@ -7,16 +7,18 @@
 //! each loaded as a named graph (named by its URI) with the query's default graph set to
 //! their union — so simple queries span all of them and `GRAPH <uri> { … }` addresses one.
 //! A query that states its own dataset (`FROM <uri>`, `FROM NAMED <uri>`) gets exactly that
-//! dataset instead, on both variants (ledger #840; see `evaluate`). The always-loaded
+//! dataset instead, on both variants (ledger #840; see `evaluate`). The bundled
 //! vocabulary below is then in the default graph only if a `FROM <urn:ikigai:vocab>` names it.
 //!
 //! The **ikigai vocabulary** (`urn:ikigai:vocab` — the `ns#` ontology: `ik:Transreptor
-//! rdfs:subClassOf ik:Endpoint` and the property defs) is **always loaded** as a named
+//! rdfs:subClassOf ik:Endpoint` and the property defs) is loaded by default as a named
 //! graph and folded into the union default graph, so a catalog query can join endpoint
 //! *instances* against the *schema* with no extra `graph=` — e.g.
 //! `?e rdf:type/rdfs:subClassOf* ik:Endpoint` walks the class hierarchy (Oxigraph has no
 //! reasoner, so the `subClassOf` axiom is traversed explicitly via a property path).
 //! Because `graph=` is therefore optional, a query may run against the vocabulary alone.
+//! Pass `dataset=listed` to load only the sources in `graph=`, with no bundled vocabulary.
+//! An omitted or empty `graph=` then gives an empty dataset.
 //!
 //! Results content-negotiate via `as=`: SELECT/ASK serialize as `application/sparql-
 //! results+json` (default) / `+xml` / `text/csv` / `text/tab-separated-values`;
@@ -638,6 +640,14 @@ impl Endpoint for SparqlEndpoint {
         // Uncacheable — raw-handle writes carry no golden thread, so a cached result
         // could never be invalidated (Expiry::Always is Representation's default).
         if let Some(store) = &self.shared {
+            if inv.optional_str("dataset")?.is_some() {
+                return Err(Error::InvalidArgument {
+                    name: "dataset".to_string(),
+                    detail:
+                        "Use `dataset` with a per-query space; a shared store owns its dataset."
+                            .to_string(),
+                });
+            }
             if inv
                 .optional_str("graph")?
                 .is_some_and(|g| !g.trim().is_empty())
@@ -654,11 +664,17 @@ impl Endpoint for SparqlEndpoint {
             return Ok(Representation::new(utf8_repr(&media), bytes));
         }
 
-        // `graph=` is optional: the vocabulary graph (below) is always present, so a query
-        // can run against it alone. Listed sources federate on top of it.
+        let include_vocabulary = match inv.optional_str("dataset")? {
+            None | Some("default") => true,
+            Some("listed") => false,
+            Some(_) => return Err(Error::InvalidArgument {
+                name: "dataset".to_string(),
+                detail: "Use `default` to include the bundled vocabulary, or `listed` to query only the graph sources.".to_string(),
+            }),
+        };
         let graph_list = inv.optional_str("graph")?.unwrap_or("");
 
-        // Build the dataset, pre-seeded with the bundled ikigai vocabulary (see
+        // Build the dataset, optionally seeded with the bundled ikigai vocabulary (see
         // `load_vocabulary_relabeled`). Each listed source is resolved through the kernel and
         // loaded as a named graph (named by its URI). `inv.source` records the source's
         // golden thread, so the cached result invalidates when any source changes.
@@ -671,7 +687,9 @@ impl Endpoint for SparqlEndpoint {
         // sources' (see `serialize_results`).
         let mut labels = BlankNodeLabels::new();
         let mut loaded = Loaded::new()?;
-        load_vocabulary_relabeled(&mut labels, &mut loaded)?;
+        if include_vocabulary {
+            load_vocabulary_relabeled(&mut labels, &mut loaded)?;
+        }
         let mut sources = Vec::new();
         // A source listed twice is the same source (ledger #2715): resolved and loaded once, in
         // the order it first appears. Loaded again it would be a second document, whose blank
@@ -767,7 +785,7 @@ impl Endpoint for SparqlEndpoint {
             desc.summary(
                 "Run a SPARQL query over one or more resolvable, cacheable graphs \
                  (federation by listing graphs). The ikigai vocabulary (urn:ikigai:vocab) \
-                 is always loaded, so endpoint instances can join the class/property schema.",
+                 is loaded by default, so endpoint instances can join the class/property schema.",
             )
             .input(
                 ArgSpec::new("graph")
@@ -775,11 +793,19 @@ impl Endpoint for SparqlEndpoint {
                         "optional: one or more graph source IRIs, comma- or space-separated; \
                          each resolved through the kernel, transrepted to RDF when its type is \
                          not an RDF syntax and a transreptor converts it, and loaded as a named \
-                         graph. Omit to query the always-present ikigai vocabulary alone.",
+                         graph. Omit to query the bundled ikigai vocabulary alone by default.",
                     )
                     // A LIST of IRIs, and an ArgSpec has no way to say "many": `xsd:anyURI`
                     // would tell a validator that `a, b` is malformed, which it is not.
                     .class(XSD_STRING)
+                    .optional(),
+            )
+            .input(
+                ArgSpec::new("dataset")
+                    .summary("Use `listed` to load only graph sources, or `default` to also load the bundled vocabulary. An omitted graph list with `listed` is empty.")
+                    .class(XSD_STRING)
+                    .one_of(["default", "listed"])
+                    .default_value("default")
                     .optional(),
             )
         };
@@ -2517,6 +2543,22 @@ mod tests {
                 !desc.inputs.iter().any(|a| a.name == "graph"),
                 "shared-store manifold must not offer graph="
             );
+            assert!(!desc.inputs.iter().any(|a| a.name == "dataset"));
+            let per_query = SparqlEndpoint {
+                verb: "select",
+                id: "sparql-select".to_owned(),
+                shared: None,
+                ceiling: budget::DEFAULT_BUDGET,
+                answer: budget::AnswerBound::DEFAULT,
+            }
+            .describe();
+            let dataset = per_query
+                .inputs
+                .iter()
+                .find(|a| a.name == "dataset")
+                .expect("a per-query space offers dataset=");
+            assert_eq!(dataset.one_of, ["default", "listed"]);
+            assert_eq!(dataset.default.as_deref(), Some("default"));
         }
 
         #[test]

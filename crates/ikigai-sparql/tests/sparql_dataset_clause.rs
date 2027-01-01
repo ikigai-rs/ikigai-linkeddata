@@ -240,3 +240,99 @@ fn every_query_form_honors_from() {
     }
     verdict(failures);
 }
+
+#[test]
+fn caller_can_limit_identity_mapping_to_listed_graphs() {
+    let space = ikigai_sparql::space().bind(Exact::new(G1), Turtle("g1", G1_TTL));
+    let kernel = Kernel::new(Arc::new(space));
+    let run = |query: &str, explicit: bool| {
+        let mut request = Request::new(Verb::Source, Iri::parse("urn:sparql:construct").unwrap())
+            .with_arg("query", ArgRef::Inline(query.as_bytes().to_vec()))
+            .with_arg("graph", ArgRef::Inline(G1.as_bytes().to_vec()))
+            .with_arg("as", ArgRef::Inline(b"application/n-triples".to_vec()));
+        if explicit {
+            request = request.with_arg("dataset", ArgRef::Inline(b"listed".to_vec()));
+        }
+        String::from_utf8(
+            block_on(kernel.issue(request, &Capability::root()))
+                .unwrap()
+                .bytes,
+        )
+        .unwrap()
+    };
+    let identity = "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }";
+    let default = run(identity, false);
+    assert!(default.contains("Ada"));
+    assert!(
+        default.lines().count() > 1,
+        "default must include vocabulary: {default}"
+    );
+    let from = run(
+        "CONSTRUCT { ?s ?p ?o } FROM <urn:test:g1> WHERE { ?s ?p ?o }",
+        false,
+    );
+    assert_eq!(from.lines().count(), 1, "{from}");
+    assert!(from.contains("Ada"));
+    let listed = run(identity, true);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+    assert!(listed.contains("Ada"));
+}
+
+#[test]
+fn listed_dataset_covers_empty_multiple_named_and_from() {
+    let space = ikigai_sparql::space()
+        .bind(Exact::new(G1), Turtle("g1", G1_TTL))
+        .bind(Exact::new(G2), Turtle("g2", G2_TTL));
+    let kernel = Kernel::new(Arc::new(space));
+    let run = |graph: &str, query: &str| {
+        let request = Request::new(Verb::Source, Iri::parse("urn:sparql:select").unwrap())
+            .with_arg("query", ArgRef::Inline(query.as_bytes().to_vec()))
+            .with_arg("graph", ArgRef::Inline(graph.as_bytes().to_vec()))
+            .with_arg("dataset", ArgRef::Inline(b"listed".to_vec()))
+            .with_arg("as", ArgRef::Inline(b"text/csv".to_vec()));
+        String::from_utf8(
+            block_on(kernel.issue(request, &Capability::root()))
+                .unwrap()
+                .bytes,
+        )
+        .unwrap()
+    };
+    let all = "SELECT ?n WHERE { ?s <http://ex/name> ?n }";
+    assert_eq!(names(&run("", all)), Vec::<&str>::new());
+    assert_eq!(names(&run("urn:test:g1,urn:test:g2", all)), ["Ada", "Bob"]);
+    let named = run(
+        "urn:test:g1,urn:test:g2",
+        "SELECT ?g WHERE { GRAPH ?g { ?s ?p ?o } }",
+    );
+    assert!(named.contains(G1) && named.contains(G2), "{named}");
+    assert!(!named.contains("urn:ikigai:vocab"), "{named}");
+    let from = run(
+        "urn:test:g1,urn:test:g2",
+        "SELECT ?n FROM <urn:test:g2> WHERE { ?s <http://ex/name> ?n }",
+    );
+    assert_eq!(names(&from), ["Bob"]);
+    let missing = run(
+        "urn:test:g1",
+        "SELECT ?n FROM <urn:ikigai:vocab> WHERE { ?s ?p ?n }",
+    );
+    assert_eq!(missing.lines().count(), 1, "{missing}");
+}
+
+#[test]
+fn dataset_argument_rejects_invalid_values_and_shared_stores() {
+    use ikigai_core::Error;
+    let per_query = Kernel::new(Arc::new(ikigai_sparql::space()));
+    let shared = Kernel::new(Arc::new(ikigai_sparql::space_with_store(Arc::new(
+        Store::new().unwrap(),
+    ))));
+    for (kernel, value) in [(&per_query, "typo"), (&shared, "listed")] {
+        let request = Request::new(Verb::Source, Iri::parse("urn:sparql:ask").unwrap())
+            .with_arg("query", ArgRef::Inline(b"ASK { ?s ?p ?o }".to_vec()))
+            .with_arg("dataset", ArgRef::Inline(value.as_bytes().to_vec()));
+        let error = block_on(kernel.issue(request, &Capability::root())).unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidArgument { ref name, .. } if name == "dataset"),
+            "{error:?}"
+        );
+    }
+}
