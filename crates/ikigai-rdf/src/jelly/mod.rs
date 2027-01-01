@@ -13,23 +13,32 @@
 //!
 //! # Bounds
 //!
-//! Every bound is checked before memory is reserved for what it bounds, and before any
-//! recursion. A refusal names its limit and says how to proceed; a stream that is refused
-//! returns nothing from the frame it failed in.
+//! A refusal names its limit and says which setting to raise or what to do instead; a stream
+//! that is refused returns nothing from the frame it failed in. Where a test measures it with a
+//! counting allocator (`src/jelly/tests.rs`), a bound is checked before the memory it bounds is
+//! reserved: the copies a dictionary reference makes of a name, datatype, language tag or label,
+//! names inside triple terms, a huge row count, and more run values than rows. Nesting is
+//! checked before any recursion. The other bounds are checked when the value they bound is
+//! read, which prost has already allocated within [`MAX_DECODED_FRAME_BYTES`].
+//!
+//! With the defaults a stream may hold about 150,000 small triples (64 MiB of
+//! [`JellyLimits::parsed_bytes`], at 256 bytes per statement and its names), and a literal of at
+//! most 1 MiB ([`MAX_LITERAL_BYTES`]). A host raises them with [`JellyLimits`]'s setters; a
+//! larger literal raises the frame limit with it.
 //!
 //! | Limit | Bounds |
 //! |---|---|
 //! | [`MAX_FRAME_BYTES`] (or [`JellyLimits::frame_bytes`]) | the bytes of one frame, checked on its length prefix before it is read |
 //! | [`MAX_LENGTH_PREFIX_BYTES`] | the varint of a length prefix; a longer or overflowing one is malformed |
-//! | [`MAX_DECODED_FRAME_BYTES`] | what prost may allocate for one frame, estimated from its bytes before prost runs |
+//! | [`MAX_DECODED_FRAME_BYTES`] (or 16 times [`JellyLimits::frame_bytes`], if more) | what prost may allocate for one frame, estimated from its bytes before prost runs: each message at its Rust size, a string at its length, packed numbers at four bytes per byte |
 //! | [`MAX_PROTOBUF_NESTING`] | protobuf message nesting, checked without recursion before prost runs |
 //! | [`MAX_TURTLE_NESTING`](crate::MAX_TURTLE_NESTING) | nested triple terms, inside that same check |
 //! | [`MAX_NAME_TABLE`], [`MAX_PREFIX_TABLE`], [`MAX_DATATYPE_TABLE`] | dictionary entries a stream may declare |
 //! | [`MAX_DICTIONARY_BYTES`] | the bytes of every dictionary entry in force together |
-//! | [`MAX_IRI_BYTES`], [`MAX_LITERAL_BYTES`] | one IRI (prefix and name together) and one literal's lexical form |
+//! | [`MAX_IRI_BYTES`], [`MAX_LITERAL_BYTES`] (or [`JellyLimits::literal_bytes`]) | one IRI (prefix and name together) and one literal's lexical form; the encoder refuses both too |
 //! | [`MAX_ROW_COUNT`] | the statements of one batch, as the specification sets |
-//! | [`DEFAULT_MAX_NODES`] (or [`JellyLimits::nodes`]) | the RDF terms produced, across frames, nested triple components and repeats included, in checked arithmetic |
-//! | [`ParsedBytes`](crate::ParsedBytes) with [`JellyLimits::parsed_bytes`] | what the decoded statements hold, each name counted in full every time a dictionary reference repeats it |
+//! | [`DEFAULT_MAX_NODES`] (or [`JellyLimits::nodes`]) | the RDF terms produced, across frames, nested triple components, repeats and namespace declarations included, in checked arithmetic |
+//! | [`ParsedBytes`](crate::ParsedBytes) with [`JellyLimits::parsed_bytes`] | what the decoded statements hold, and each copy of a name, datatype, tag or label before it is made; namespace declarations count too |
 //!
 //! # The end of a stream
 //!
@@ -51,8 +60,8 @@
 //!
 //! # One term codec for three formats
 //!
-//! The dictionaries, terms and columns are in one module, [`terms`], which the Jelly-SPARQL and
-//! Jelly-Patch codecs are to reuse rather than copy: see that module.
+//! The dictionaries, terms and columns are in one private module, `terms`, which the Jelly-SPARQL
+//! and Jelly-Patch codecs of this crate are to reuse rather than copy: see that module.
 
 /// The Jelly-RDF schema as prost generated it, unedited (see `jelly-proto/SOURCE.md`). Private:
 /// no prost type is part of this crate's interface.
@@ -85,6 +94,11 @@ pub const MAX_DECODED_FRAME_BYTES: usize = 16 << 20;
 
 /// The deepest protobuf message nesting accepted: a frame, its batch, a column, then up to
 /// [`MAX_TURTLE_NESTING`](crate::MAX_TURTLE_NESTING) triple terms, then an IRI or literal.
+///
+/// It is never the first limit a stream meets: a message nested this deep in the schema is a
+/// triple term past [`MAX_TURTLE_NESTING`](crate::MAX_TURTLE_NESTING), which is refused first,
+/// and a message the schema does not nest is skipped as bytes. It stays as a second guard for
+/// the walk itself.
 pub const MAX_PROTOBUF_NESTING: usize = 3 + crate::MAX_TURTLE_NESTING + 1;
 
 /// The largest name table a stream may declare: 16,384 entries, the specification's default.

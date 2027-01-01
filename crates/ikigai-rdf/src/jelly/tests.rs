@@ -6,8 +6,8 @@ use crate::jelly::proto::{
     RdfStreamOptions, RdfStreamRow,
 };
 use crate::jelly::{
-    decode_jelly, encode_jelly, JellyDecoder, JellyLimits, Physical, Position, MAX_FRAME_BYTES,
-    MAX_IRI_BYTES, MAX_ROW_COUNT,
+    decode_jelly, encode_jelly, JellyDecoder, JellyEncoder, JellyLimits, Physical, Position,
+    MAX_FRAME_BYTES, MAX_IRI_BYTES, MAX_LITERAL_BYTES, MAX_ROW_COUNT,
 };
 use crate::TRIPLE_COST;
 use oxrdf::{BlankNode, Dataset, GraphName, Literal, NamedNode, Quad};
@@ -197,7 +197,35 @@ fn the_pinned_jelly_1_2_vectors() {
         failures.len(),
         failures.join("\n")
     );
-    assert!(passed > 0 && refused > 0);
+    // The counts are pinned, and the unsupported cases named, so a change to what is read shows.
+    let names_of = |kind: &str| -> Vec<&str> {
+        unsupported
+            .iter()
+            .filter(|u| u.contains(kind))
+            .map(|u| u.split(':').next().unwrap())
+            .collect()
+    };
+    let positive = names_of("/pos_");
+    let negative = names_of("/neg_");
+    let mut always: Vec<String> = (1..=16).map(|i| format!("messages/pos_{i:03}")).collect();
+    always.push("triples_rdf_1_1/pos_021".into());
+    for name in &always {
+        assert!(positive.contains(&name.as_str()), "{name} is not reported");
+    }
+    // Of the negative cases, 4 are refused because they are MESSAGES streams, and without
+    // `rdf-12` 15 more because they carry RDF 1.2 terms (and 4 by version tag or row layout).
+    let messages_neg = negative
+        .iter()
+        .filter(|n| n.starts_with("messages/"))
+        .count();
+    assert_eq!(messages_neg, 4);
+    if cfg!(feature = "rdf-12") {
+        assert_eq!((passed, refused, positive.len()), (113, 96, 17));
+        assert_eq!(negative.len(), 8);
+    } else {
+        assert_eq!((passed, refused, positive.len()), (90, 96, 40));
+        assert_eq!(negative.len(), 8 + 15);
+    }
     // Every positive case reported unsupported is a MESSAGES stream, the non-delimited frame,
     // or RDF 1.2 terms in a build without `rdf-12`. A negative case refused as unsupported is
     // still refused.
@@ -894,7 +922,7 @@ fn triple_terms_nested_past_64_are_refused_on_a_2_mib_thread() {
 /// A refused statement leaves the encoder as it was: what follows still encodes and decodes.
 #[test]
 fn a_refused_statement_leaves_the_encoder_whole() {
-    let mut encoder = crate::jelly::JellyEncoder::new(Physical::Triples);
+    let mut encoder = JellyEncoder::new(Physical::Triples);
     let good = sample(false);
     let mut bytes = Vec::new();
     bytes.extend(encoder.push(&good[0]).unwrap());
@@ -917,4 +945,508 @@ fn a_refused_statement_leaves_the_encoder_whole() {
     }
     bytes.extend(encoder.finish());
     assert_eq!(decode_jelly(&bytes, limits(), ARG).unwrap().quads, good);
+}
+
+// ----------------------------------------------- second round (ledger #5055): counted before copied
+
+/// The bytes this thread holds, counted by the test binary's allocator, so a peak is measured
+/// and not assumed. Per thread, so tests running beside it do not blur it.
+#[allow(
+    unsafe_code,
+    reason = "a global allocator is an unsafe trait; this one only counts around the system's"
+)]
+mod peaks {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static HELD: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn moved(bytes: isize) {
+        let _ = HELD.try_with(|held| {
+            let now = held.get() + bytes;
+            held.set(now);
+            let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now)));
+        });
+    }
+
+    struct Counting;
+
+    // SAFETY: every call is the system allocator's, with the caller's own layout and pointer; the
+    // counters are thread-local cells with constant initializers, which never allocate.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc(layout) };
+            if !p.is_null() {
+                moved(layout.size() as isize);
+            }
+            p
+        }
+
+        unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(p, layout) };
+            moved(-(layout.size() as isize));
+        }
+
+        unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            let q = unsafe { System.realloc(p, layout, size) };
+            if !q.is_null() {
+                moved(size as isize);
+                moved(-(layout.size() as isize));
+            }
+            q
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    /// What `work` answers, and the most bytes this thread held at once while it ran.
+    pub fn peak<T>(work: impl FnOnce() -> T) -> (T, usize) {
+        let before = HELD.with(Cell::get);
+        PEAK.with(|peak| peak.set(before));
+        let answer = work();
+        let peak = PEAK.with(Cell::get) - before;
+        (answer, peak.max(0) as usize)
+    }
+}
+
+const MIB: usize = 1 << 20;
+
+/// 4,000 references to one long table entry, in one column of a TRIPLES stream; the rest of the
+/// statement is in the other columns. Decoded with 1 MiB of `parsed_bytes`.
+fn repeated(batch: RdfColumnBatch, o: RdfStreamOptions) -> (String, usize, usize) {
+    let mut bytes = options_frame(o);
+    bytes.extend(batch_frame(batch));
+    let small = limits().with_parsed_bytes(MIB);
+    let (outcome, peak) = peaks::peak(|| decode_jelly(&bytes, small, ARG));
+    (err(outcome), peak, bytes.len())
+}
+
+const REFS: u32 = 4_000;
+
+fn assert_bounded(case: &str, (e, peak, input): (String, usize, usize)) {
+    assert!(
+        e.contains("JellyLimits::parsed_bytes") && e.contains(&MIB.to_string()),
+        "{case}: {e}"
+    );
+    assert!(input < 200 << 10, "{case}: the input is small: {input}");
+    // Without the count, each reference was a full copy: 4,000 of about 60 KB, over 200 MiB.
+    assert!(peak < 4 * MIB, "{case}: held {peak} bytes at the peak");
+}
+
+#[test]
+fn a_name_referenced_many_times_is_counted_before_each_copy() {
+    let long = format!("urn:{}", "n".repeat(60_000));
+    let case = repeated(
+        RdfColumnBatch {
+            row_count: REFS,
+            names: names(&[&long]),
+            subjects: iris(&vec![1; REFS as usize]),
+            ..Default::default()
+        },
+        options(1),
+    );
+    assert_bounded("name", case);
+}
+
+#[test]
+fn a_datatype_referenced_many_times_is_counted_before_each_copy() {
+    let long = format!("urn:{}", "d".repeat(60_000));
+    let case = repeated(
+        RdfColumnBatch {
+            row_count: REFS,
+            datatypes: names(&[&long]),
+            subjects: Some(RdfColumn {
+                lex_values: vec![String::new(); REFS as usize],
+                literal_kinds: vec![1],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        options(1),
+    );
+    assert_bounded("datatype", case);
+}
+
+#[test]
+fn a_language_tag_referenced_many_times_is_counted_before_each_copy() {
+    let tag = format!("x{}", "-abcdefgh".repeat(6_600));
+    let case = repeated(
+        RdfColumnBatch {
+            row_count: REFS,
+            subjects: Some(RdfColumn {
+                lex_values: vec![String::new(); REFS as usize],
+                literal_kinds: vec![2],
+                langtags: vec![tag],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        options(1),
+    );
+    assert_bounded("language tag", case);
+}
+
+#[test]
+fn names_inside_triple_terms_are_counted_before_each_copy() {
+    use crate::jelly::proto::{rdf_triple_term, RdfIri, RdfTripleTerm};
+    let long = format!("urn:{}", "t".repeat(60_000));
+    let iri = || RdfIri {
+        prefix_id: 0,
+        name_id: 1,
+    };
+    let term = RdfTripleTerm {
+        subject: Some(rdf_triple_term::Subject::SIri(iri())),
+        p_iri: Some(iri()),
+        object: Some(rdf_triple_term::Object::OIri(iri())),
+    };
+    let case = repeated(
+        RdfColumnBatch {
+            row_count: REFS,
+            names: names(&[&long]),
+            subjects: Some(RdfColumn {
+                triple_terms: vec![term; REFS as usize],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        options(1),
+    );
+    if cfg!(feature = "rdf-12") {
+        assert_bounded("triple term", case);
+    } else {
+        assert!(case.0.contains("`rdf-12` feature"), "{}", case.0);
+        assert!(case.1 < 4 * MIB, "held {} bytes", case.1);
+    }
+}
+
+#[test]
+fn more_run_values_than_rows_is_refused_before_any_is_built() {
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: 2,
+        names: names(&["urn:s"]),
+        subjects: iris(&[1, 1, 1]),
+        ..Default::default()
+    }));
+    let (outcome, peak) = peaks::peak(|| decode_jelly(&bytes, limits(), ARG));
+    let e = err(outcome);
+    assert!(e.contains("3 run values for 2 rows"), "{e}");
+    assert!(peak < MIB, "{peak}");
+}
+
+#[test]
+fn a_huge_row_count_holds_no_memory_for_its_rows() {
+    let rows = MAX_ROW_COUNT;
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: rows,
+        names: names(&["urn:s"]),
+        subjects: Some(RdfColumn {
+            name_ids: vec![1],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let (outcome, peak) = peaks::peak(|| decode_jelly(&bytes, limits(), ARG));
+    let e = err(outcome);
+    assert!(e.contains("JellyLimits::nodes"), "{e}");
+    // A cell is 8 bytes: 2^27 of them would be 1 GiB.
+    assert!(peak < MIB, "held {peak} bytes at the peak");
+}
+
+fn namespaces(count: usize, name: &str) -> Vec<u8> {
+    use crate::jelly::proto::{RdfIri, RdfNamespaceDeclaration};
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: 0,
+        names: names(&[name]),
+        namespaces: (0..count)
+            .map(|_| RdfNamespaceDeclaration {
+                name: "ex".into(),
+                value: Some(RdfIri {
+                    prefix_id: 0,
+                    name_id: 1,
+                }),
+            })
+            .collect(),
+        ..Default::default()
+    }));
+    bytes
+}
+
+#[test]
+fn namespace_declarations_are_counted_as_terms_and_bytes() {
+    // 40,000 declarations of a 7 KB IRI: each joined and checked, and all accepted, before.
+    let long = format!("urn:{}", "s".repeat(7_000));
+    let bytes = namespaces(40_000, &long);
+    assert!(bytes.len() < 400 << 10, "{}", bytes.len());
+    let e = err(decode_jelly(&bytes, limits(), ARG));
+    assert!(e.contains("JellyLimits::parsed_bytes"), "{e}");
+    let bytes = namespaces(2_000, "urn:x");
+    let e = err(decode_jelly(&bytes, limits().with_nodes(1_000), ARG));
+    assert!(e.contains("more than 1000 RDF terms"), "{e}");
+    // A few are still read.
+    assert!(decode_jelly(&namespaces(10, "urn:x"), limits(), ARG).is_ok());
+}
+
+#[test]
+fn a_literal_past_the_limit_is_refused_and_a_host_may_raise_it() {
+    let big = "x".repeat(5 << 20);
+    let quad = Quad::new(
+        NamedNode::new("urn:s").unwrap(),
+        NamedNode::new("urn:p").unwrap(),
+        Literal::new_simple_literal(big),
+        GraphName::DefaultGraph,
+    );
+    let e = err(encode_jelly(Physical::Triples, [&quad]));
+    assert!(e.contains("JellyLimits::literal_bytes"), "{e}");
+    let raised = limits().with_literal_bytes(5 << 20);
+    let mut encoder = JellyEncoder::with_limits(Physical::Triples, raised);
+    let mut bytes = encoder.push(&quad).unwrap();
+    bytes.extend(encoder.finish());
+    assert_eq!(
+        decode_jelly(&bytes, raised, ARG).unwrap().quads,
+        vec![quad.clone()]
+    );
+    // The reader with the default limits refuses it by the literal limit, with the frame
+    // raised so that the frame limit is not what is met first.
+    let frame_only = limits().with_frame_bytes(raised.frame_bytes);
+    let e = err(decode_jelly(&bytes, frame_only, ARG));
+    assert!(
+        e.contains("JellyLimits::literal_bytes") && e.contains(&(1usize << 20).to_string()),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_writer_refuses_what_the_reader_would() {
+    let long = NamedNode::new(format!("urn:{}", "i".repeat(MAX_IRI_BYTES))).unwrap();
+    let p = NamedNode::new("urn:p").unwrap();
+    let e = err(encode_jelly(
+        Physical::Triples,
+        [&Quad::new(
+            long.clone(),
+            p.clone(),
+            p.clone(),
+            GraphName::DefaultGraph,
+        )],
+    ));
+    assert!(e.contains("MAX_IRI_BYTES"), "{e}");
+    let untagged = Literal::new_typed_literal("a", oxrdf::vocab::rdf::LANG_STRING);
+    let e = err(encode_jelly(
+        Physical::Triples,
+        [&Quad::new(
+            p.clone(),
+            p.clone(),
+            untagged,
+            GraphName::DefaultGraph,
+        )],
+    ));
+    assert!(
+        e.contains("rdf:langString") && e.contains("language tag"),
+        "{e}"
+    );
+    let untagged = Literal::new_typed_literal(
+        "a",
+        NamedNode::new("http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString").unwrap(),
+    );
+    assert!(encode_jelly(
+        Physical::Triples,
+        [&Quad::new(
+            p.clone(),
+            p.clone(),
+            untagged,
+            GraphName::DefaultGraph
+        )],
+    )
+    .is_err());
+}
+
+#[test]
+fn the_writer_keeps_its_tables_under_max_dictionary_bytes() {
+    // 4,096 names of 2.1 KB fill the name table past 8 MiB.
+    let quads: Vec<Quad> = (0..4_096 * 2)
+        .map(|i| {
+            Quad::new(
+                NamedNode::new(format!("urn:{i}:{}", "q".repeat(2_100))).unwrap(),
+                NamedNode::new("urn:p").unwrap(),
+                Literal::new_simple_literal("v"),
+                GraphName::DefaultGraph,
+            )
+        })
+        .collect();
+    let bytes = encode_jelly(Physical::Triples, &quads).unwrap();
+    assert_eq!(decode_jelly(&bytes, limits(), ARG).unwrap().quads, quads);
+}
+
+/// A small generator, so the property test needs no new dependency and replays exactly.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+fn random_term(r: &mut Xorshift, object: bool) -> oxrdf::Term {
+    let len = match r.below(6) {
+        0 => MAX_IRI_BYTES - 4 + r.below(8) as usize,
+        1 => 2_000 + r.below(200) as usize,
+        _ => r.below(20) as usize,
+    };
+    let text = "a".repeat(len);
+    match if object { r.below(5) } else { r.below(2) } {
+        0 => NamedNode::new(format!("urn:{}:{text}", r.below(50)))
+            .unwrap()
+            .into(),
+        1 => BlankNode::new(format!("b{}", r.below(50))).unwrap().into(),
+        2 => Literal::new_simple_literal(text).into(),
+        3 => {
+            let tag = r.pick(&["en", "fr-be", "de"]);
+            Literal::new_language_tagged_literal(text, tag)
+                .unwrap()
+                .into()
+        }
+        _ => {
+            let dt = r.pick(&[
+                "http://www.w3.org/2001/XMLSchema#integer",
+                "urn:dt",
+                "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+            ]);
+            Literal::new_typed_literal(text, NamedNode::new(dt).unwrap()).into()
+        }
+    }
+}
+
+/// Whatever `push` accepts, `decode_jelly` with the same limits reads back equal.
+#[test]
+fn whatever_the_writer_accepts_the_reader_reads_back_equal() {
+    let mut r = Xorshift(0x5055_2027_0101);
+    for round in 0..40 {
+        let limits = limits();
+        let mut encoder = JellyEncoder::with_limits(Physical::Quads, limits);
+        let (mut bytes, mut accepted) = (Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let subject = match random_term(&mut r, false) {
+                oxrdf::Term::NamedNode(n) => oxrdf::NamedOrBlankNode::from(n),
+                oxrdf::Term::BlankNode(b) => b.into(),
+                _ => unreachable!(),
+            };
+            let predicate = match random_term(&mut r, false) {
+                oxrdf::Term::NamedNode(n) => n,
+                _ => NamedNode::new("urn:p").unwrap(),
+            };
+            let graph = match r.below(3) {
+                0 => GraphName::DefaultGraph,
+                1 => NamedNode::new(format!("urn:g{}", r.below(4)))
+                    .unwrap()
+                    .into(),
+                _ => BlankNode::new("g").unwrap().into(),
+            };
+            let quad = Quad::new(subject, predicate, random_term(&mut r, true), graph);
+            if let Ok(out) = encoder.push(&quad) {
+                bytes.extend(out);
+                accepted.push(quad);
+            }
+        }
+        bytes.extend(encoder.finish());
+        let back = decode_jelly(&bytes, limits, ARG)
+            .unwrap_or_else(|e| panic!("round {round}: the reader refused: {e}"));
+        assert_eq!(back.quads, accepted, "round {round}");
+    }
+}
+
+/// Switching off `MAX_LITERAL_BYTES` in the reader would fail this.
+#[test]
+fn the_reader_refuses_a_literal_past_max_literal_bytes() {
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: 1,
+        names: names(&["urn:s"]),
+        subjects: iris(&[1]),
+        predicates: iris(&[1]),
+        objects: Some(RdfColumn {
+            lex_values: vec!["x".repeat(MAX_LITERAL_BYTES + 1)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let big = limits().with_frame_bytes(4 * MIB);
+    let e = err(decode_jelly(&bytes, big, ARG));
+    assert!(e.contains("MAX_LITERAL_BYTES"), "{e}");
+    assert!(decode_jelly(&bytes, big.with_literal_bytes(MAX_LITERAL_BYTES + 1), ARG).is_ok());
+}
+
+/// Switching off the count of a repeated triple term's parts would fail this: one triple term,
+/// repeated by the layout, is four terms each time.
+#[cfg(feature = "rdf-12")]
+#[test]
+fn a_repeated_triple_term_counts_its_parts_each_time() {
+    use crate::jelly::proto::{rdf_triple_term, RdfIri, RdfTripleTerm};
+    let iri = |id| RdfIri {
+        prefix_id: 0,
+        name_id: id,
+    };
+    let rows = 100u32;
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: rows,
+        names: names(&["urn:s"]),
+        subjects: Some(RdfColumn {
+            name_ids: vec![1],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        }),
+        predicates: Some(RdfColumn {
+            name_ids: vec![1],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        }),
+        objects: Some(RdfColumn {
+            triple_terms: vec![RdfTripleTerm {
+                subject: Some(rdf_triple_term::Subject::SIri(iri(1))),
+                p_iri: Some(iri(1)),
+                object: Some(rdf_triple_term::Object::OIri(iri(1))),
+            }],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    // 100 subjects, 100 predicates, 100 objects: 300 without the parts; 600 with them.
+    let e = err(decode_jelly(&bytes, limits().with_nodes(500), ARG));
+    assert!(e.contains("more than 500 RDF terms"), "{e}");
+    assert!(decode_jelly(&bytes, limits().with_nodes(700), ARG).is_ok());
+}
+
+#[test]
+fn a_refused_decoder_says_refused() {
+    let mut decoder = JellyDecoder::new(limits(), ARG);
+    assert_eq!(decoder.position(), Position::AtFrameBoundary);
+    assert!(decoder.feed(&[0xff; 8]).is_err());
+    assert_eq!(decoder.position(), Position::Refused);
+}
+
+#[test]
+fn frames_with_no_statements_and_no_options_are_an_empty_graph() {
+    let empty = delimited(&RdfStreamFrame::default());
+    let bytes = [empty.clone(), empty.clone(), empty].concat();
+    let dataset = decode_jelly(&bytes, limits(), ARG).unwrap();
+    assert_eq!((dataset.physical, dataset.quads.len()), (None, 0));
 }

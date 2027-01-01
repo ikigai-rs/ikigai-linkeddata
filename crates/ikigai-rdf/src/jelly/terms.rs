@@ -1052,9 +1052,9 @@ impl ColumnEncoder {
         }
     }
 
-    /// The finished column.
+    /// The finished column. A trailing run of unbound cells is left out, as the specification
+    /// advises: a reader fills the rest of the rows with unbound cells.
     pub fn finish(mut self) -> RdfColumn {
-        self.flush_unbound();
         if self.used.iter().filter(|u| **u).count() > 1 {
             self.column.kinds = self.kinds;
         }
