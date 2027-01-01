@@ -14,7 +14,7 @@ homepage.workspace = true
 description = "RDF transreption module for ikigai — urn:rdf:* content-negotiates an RDF graph between syntaxes (Turtle, N-Triples, RDF/XML, JSON-LD, …) or renders it as an HTML table. Pure Oxigraph parsers; runs natively and in the browser (WASM)."
 keywords = ["ikigai", "roc", "rdf", "transreption", "oxigraph"]
 categories = ["web-programming", "parser-implementations"]
-exclude = ["tools"]
+exclude = ["tools", "tests/jelly-vectors"]
 
 [dependencies]
 async-trait = "0.1"
@@ -65,6 +65,9 @@ rdf-12 = ["oxrdf/rdf-12", "oxttl/rdf-12", "oxrdfio?/rdf-12"]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
+# The Jelly tests build frames by hand (`tests/jelly.rs`); the same prost line as the feature.
+prost = "0.14"
+oxttl = { version = "0.2", features = ["rdf-12"] }
 # The full crate, for the test that compacts a conversion's result.
 ikigai-jsonld = { workspace = true, features = ["processor"] }
 futures = "0.3"

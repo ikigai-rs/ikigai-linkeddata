@@ -54,8 +54,9 @@ pub enum Position {
 /// What [`decode_jelly`] answers: every statement of a stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JellyDataset {
-    /// Whether the stream was a graph or a dataset.
-    pub physical: Physical,
+    /// Whether the stream was a graph or a dataset; `None` for a stream with no frames or only
+    /// empty ones, which the specification reads as an empty graph.
+    pub physical: Option<Physical>,
     /// The statements, in stream order. In a `TRIPLES` stream every graph name is the default
     /// graph.
     pub quads: Vec<Quad>,
@@ -397,7 +398,7 @@ fn batch_quads(
         // Counted before it is copied out: each name in full, however often a reference repeats it.
         held.add_quad(quad)?;
         if quads.capacity() == quads.len() {
-            quads.reserve(quads.len().clamp(16, n - i));
+            quads.reserve(quads.len().max(16).min(n - i));
         }
         quads.push(quad.into_owned());
     }
@@ -421,11 +422,12 @@ fn misplaced(term: TermRef<'_>, column: &str, arg: &str) -> ikigai_core::Error {
     malformed(arg, format!("{kind} in the {column} column"))
 }
 
-/// Decode a whole delimited Jelly-RDF 1.2 stream: every statement, or a refusal. An empty body
-/// is refused, as is one that ends inside a frame.
+/// Decode a whole delimited Jelly-RDF 1.2 stream: every statement, or a refusal. A body that
+/// ends inside a frame is refused. An empty body is an empty graph, as the specification says.
 ///
 /// The transport must still say whether the body it delivered was complete: a body cut exactly
-/// between two frames decodes like one that ended there (see the module documentation).
+/// between two frames, or cut to nothing, decodes like one that ended there (see the module
+/// documentation). Only the delimited variant is read, not a single non-delimited frame.
 ///
 /// # Errors
 ///
@@ -434,12 +436,7 @@ fn misplaced(term: TermRef<'_>, column: &str, arg: &str) -> ikigai_core::Error {
 pub fn decode_jelly(bytes: &[u8], limits: JellyLimits, arg: &str) -> Result<JellyDataset> {
     let mut decoder = JellyDecoder::new(limits, arg);
     let quads = decoder.feed(bytes)?;
-    let Some(physical) = decoder.physical() else {
-        return Err(malformed(
-            arg,
-            "it has no stream options: it is empty or not Jelly at all",
-        ));
-    };
+    let physical = decoder.physical();
     decoder.finish()?;
     Ok(JellyDataset { physical, quads })
 }
