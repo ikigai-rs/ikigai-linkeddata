@@ -804,6 +804,8 @@ impl Endpoint for SparqlEndpoint {
                 ArgSpec::new("dataset")
                     .summary("Use `listed` to load only graph sources, or `default` to also load the bundled vocabulary. An omitted graph list with `listed` is empty.")
                     .class(XSD_STRING)
+                    .one_of(["default", "listed"])
+                    .default_value("default")
                     .optional(),
             )
         };
@@ -2550,7 +2552,13 @@ mod tests {
                 answer: budget::AnswerBound::DEFAULT,
             }
             .describe();
-            assert!(per_query.inputs.iter().any(|a| a.name == "dataset"));
+            let dataset = per_query
+                .inputs
+                .iter()
+                .find(|a| a.name == "dataset")
+                .expect("a per-query space offers dataset=");
+            assert_eq!(dataset.one_of, ["default", "listed"]);
+            assert_eq!(dataset.default.as_deref(), Some("default"));
         }
 
         #[test]
