@@ -6,7 +6,7 @@ Written by `run.sh` (ledger #5056); do not edit by hand. `README.md` says how to
 
 | Component | Version | Hash (SHA-256, or npm's integrity) |
 |---|---|---|
-| ikigai-rdf | 5be61bd60eac64c4cb3a537b82c694bf180180b7 (commit), features jelly,rdf-12 |  |
+| ikigai-rdf | 8aeb2fc9b7b6046d5d0da376633be155e4d78411 (commit), features jelly,rdf-12 |  |
 | rustc | rustc 1.100.1 (20ddd0171 2026-11-25) |  |
 | python | 3.15.2 darwin |  |
 | node | v24.24.0 | a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 |
@@ -36,6 +36,18 @@ Written by `run.sh` (ledger #5056); do not edit by hand. `README.md` says how to
 | triples-20k | triples | 20997 | `666360d87b0c0d144369cfead07bf5b05581f1940b25777d73d1cb55fd7b776f` |
 | quads-24k | quads | 25000 | `98c2c8c803c26a5934ea3ba9bdf266e923d84f0ce7e48704d092a35afef9b5f1` |
 | rdf12-quads | quads | 2050 | `0e6f90e9bec066a74b75edd9214ae16c9f7bd0b33bbea93cd0f4af3e5f7b02cf` |
+
+## Controls for the comparison
+
+| Control | Expected | Got | Pass |
+|---|---|---|---|
+| the same dataset | yes | yes | yes |
+| every blank node relabeled | yes | yes | yes |
+| one statement moved to the default graph | no | no | yes |
+| one blank node swapped in one statement | no | no | yes |
+| a literal inside a nested triple term changed | no | no | yes |
+| a base direction changed | no | no | yes |
+| a blank node inside a triple term changed | no | no | yes |
 
 ## Round trips
 

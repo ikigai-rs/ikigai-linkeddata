@@ -1,4 +1,48 @@
 {
+ "comparison_controls": [
+  {
+   "control": "the same dataset",
+   "expected": "yes",
+   "got": "yes",
+   "pass": true
+  },
+  {
+   "control": "every blank node relabeled",
+   "expected": "yes",
+   "got": "yes",
+   "pass": true
+  },
+  {
+   "control": "one statement moved to the default graph",
+   "expected": "no",
+   "got": "no",
+   "pass": true
+  },
+  {
+   "control": "one blank node swapped in one statement",
+   "expected": "no",
+   "got": "no",
+   "pass": true
+  },
+  {
+   "control": "a literal inside a nested triple term changed",
+   "expected": "no",
+   "got": "no",
+   "pass": true
+  },
+  {
+   "control": "a base direction changed",
+   "expected": "no",
+   "got": "no",
+   "pass": true
+  },
+  {
+   "control": "a blank node inside a triple term changed",
+   "expected": "no",
+   "got": "no",
+   "pass": true
+  }
+ ],
  "cuts": [
   {
    "bytes": 3809,
@@ -2068,7 +2112,7 @@
  ],
  "versions": {
   "ikigai-rdf": {
-   "version": "5be61bd60eac64c4cb3a537b82c694bf180180b7 (commit), features jelly,rdf-12"
+   "version": "8aeb2fc9b7b6046d5d0da376633be155e4d78411 (commit), features jelly,rdf-12"
   },
   "node": {
    "sha256": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
