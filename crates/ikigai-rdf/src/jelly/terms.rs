@@ -957,6 +957,29 @@ fn literal_kind(lit: oxrdf::LiteralRef<'_>) -> Result<LitKind<'_>> {
     Ok(LitKind::Typed)
 }
 
+/// Refuse a term this build cannot write, before anything of its statement is written, so a
+/// refusal leaves the encoder as it was.
+///
+/// # Errors
+///
+/// `Error::Unsupported` for an RDF 1.2 term without `rdf-12`.
+pub fn check_encodable(term: TermRef<'_>) -> Result<()> {
+    // Without `rdf-12` the loop never comes round again: such a build cannot name the variant.
+    #[cfg_attr(not(feature = "rdf-12"), allow(unused_mut))]
+    let mut term = term;
+    #[cfg_attr(not(feature = "rdf-12"), allow(clippy::never_loop))]
+    loop {
+        match term {
+            TermRef::NamedNode(_) | TermRef::BlankNode(_) => return Ok(()),
+            TermRef::Literal(lit) => return literal_kind(lit).map(|_| ()),
+            #[cfg(feature = "rdf-12")]
+            TermRef::Triple(t) => term = t.object.as_ref(),
+            #[allow(unreachable_patterns)]
+            _ => return Err(rdf12_unsupported()),
+        }
+    }
+}
+
 /// How many distinct names and datatypes a term may need in the tables.
 pub fn names_in(term: TermRef<'_>) -> (u32, u32) {
     match term {

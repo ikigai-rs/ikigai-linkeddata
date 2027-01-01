@@ -886,3 +886,31 @@ fn triple_terms_nested_past_64_are_refused_on_a_2_mib_thread() {
         assert!(at_bound.contains("`rdf-12` feature"), "{at_bound}");
     }
 }
+
+/// A refused statement leaves the encoder as it was: what follows still encodes and decodes.
+#[test]
+fn a_refused_statement_leaves_the_encoder_whole() {
+    let mut encoder = ikigai_rdf::jelly::JellyEncoder::new(Physical::Triples);
+    let good = sample(false);
+    let mut bytes = Vec::new();
+    bytes.extend(encoder.push(&good[0]).unwrap());
+    let named = Quad::new(
+        NamedNode::new("urn:s").unwrap(),
+        NamedNode::new("urn:p").unwrap(),
+        NamedNode::new("urn:o").unwrap(),
+        NamedNode::new("urn:g").unwrap(),
+    );
+    assert!(encoder.push(&named).is_err());
+    let big = Quad::new(
+        NamedNode::new("urn:s").unwrap(),
+        NamedNode::new("urn:p").unwrap(),
+        Literal::new_simple_literal("x".repeat(MAX_FRAME_BYTES)),
+        GraphName::DefaultGraph,
+    );
+    assert!(encoder.push(&big).is_err());
+    for quad in &good[1..] {
+        bytes.extend(encoder.push(quad).unwrap());
+    }
+    bytes.extend(encoder.finish());
+    assert_eq!(decode_jelly(&bytes, limits(), ARG).unwrap().quads, good);
+}

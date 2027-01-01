@@ -5,7 +5,8 @@ use super::proto::{
     RdfStreamRow, RdfStreamType, RdfVersion,
 };
 use super::terms::{
-    decode_column, names_in, Budget, ColumnEncoder, Dictionaries, DictionaryEncoder, Table,
+    check_encodable, decode_column, names_in, Budget, ColumnEncoder, Dictionaries,
+    DictionaryEncoder, Table,
 };
 use super::wire::{preflight_frame, FrameReader};
 use super::{malformed, over, unsupported, JellyLimits, MAX_FRAME_BYTES, MAX_ROW_COUNT};
@@ -513,6 +514,7 @@ impl JellyEncoder {
         let (mut names, mut datatypes, mut size) = (0u32, 0u32, 0usize);
         for term in terms.iter().flatten() {
             check_depth(*term)?;
+            check_encodable(*term)?;
             let (n, d) = names_in(*term);
             names = names.saturating_add(n);
             datatypes = datatypes.saturating_add(d);
