@@ -3,11 +3,13 @@
 //!
 //! Supported: delimited streams of physical type `TRIPLES` (a graph) and `QUADS` (a dataset),
 //! stream type `FLAT`, in both directions ([`JellyDecoder`], [`decode_jelly`], [`JellyEncoder`],
-//! [`encode_jelly`]). [`JellyMessageDecoder`] reads `MESSAGES` with explicit boundaries. RDF 1.2 triple terms and directional language strings are preserved when
-//! this crate's `rdf-12` feature is on, and refused otherwise, never rewritten.
+//! [`encode_jelly`]). [`JellyMessageDecoder`] reads `MESSAGES` with explicit boundaries. RDF 1.2
+//! triple terms and directional language strings are preserved when this crate's `rdf-12`
+//! feature is on, and refused otherwise, never rewritten.
 //!
 //! Refused, each with a message that says so: version tags 1 and 2 (Jelly-RDF 1.0 and 1.1, the
-//! row layout) and any tag other than 3; physical type `GRAPHS`; stream type `MESSAGES`;
+//! row layout) and any tag other than 3; physical type `GRAPHS`; stream type `MESSAGES` in
+//! the flat decoder and text face;
 //! `generalized_statements`, `rdf_star` and `logical_type`. With `transrept`, hosts may opt in to
 //! `ikigai_rdf::space_with_jelly`; the default `ikigai_rdf::space` does not advertise Jelly.
 //!

@@ -272,3 +272,67 @@ fn a_large_export_names_the_default_limit_and_a_host_can_raise_it() {
     let larger = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly_limits(limits)));
     assert_eq!(read(&larger).unwrap(), 300_000);
 }
+
+#[test]
+fn blank_node_identity_survives_a_dataset_round_trip() {
+    let input = "_:same <urn:p> _:other <urn:g> .\n_:other <urn:q> _:same <urn:g> .\n";
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = issue(
+        &kernel,
+        &[
+            ("content", input.as_bytes()),
+            ("from", b"application/n-quads"),
+            ("as", MEDIA.as_bytes()),
+        ],
+    )
+    .unwrap();
+    let back = issue(
+        &kernel,
+        &[
+            ("content", &binary.bytes),
+            ("from", MEDIA.as_bytes()),
+            ("as", b"application/n-quads"),
+        ],
+    )
+    .unwrap();
+    let quads = oxrdfio::RdfParser::from_format(oxrdfio::RdfFormat::NQuads)
+        .for_slice(&back.bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(quads.len(), 2);
+    assert_eq!(quads[0].subject.to_string(), quads[1].object.to_string());
+    assert_eq!(quads[0].object.to_string(), quads[1].subject.to_string());
+    assert_eq!(quads[0].graph_name.to_string(), "<urn:g>");
+}
+
+#[cfg(feature = "rdf-12")]
+#[test]
+fn a_triple_term_survives_without_becoming_an_asserted_statement() {
+    let input = "<urn:s> <urn:p> <<( <urn:a> <urn:q> <urn:b> )>> .\n";
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = issue(
+        &kernel,
+        &[
+            ("content", input.as_bytes()),
+            ("from", b"text/turtle"),
+            ("as", MEDIA.as_bytes()),
+        ],
+    )
+    .unwrap();
+    let decoded = decode_jelly(&binary.bytes, JellyLimits::default(), "content").unwrap();
+    assert_eq!(decoded.quads.len(), 1);
+    let back = issue(
+        &kernel,
+        &[
+            ("content", &binary.bytes),
+            ("from", MEDIA.as_bytes()),
+            ("as", b"text/turtle"),
+        ],
+    )
+    .unwrap();
+    let quads = oxrdfio::RdfParser::from_format(oxrdfio::RdfFormat::Turtle)
+        .for_slice(&back.bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(quads, decoded.quads);
+}
