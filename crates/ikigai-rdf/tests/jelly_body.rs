@@ -374,3 +374,31 @@ fn repeated_blank_nodes_have_a_named_label_budget() {
         "{error}"
     );
 }
+
+#[test]
+fn each_emitted_chunk_contains_one_complete_frame() {
+    let input = Body::from(TURTLE.repeat(3_000).into_bytes());
+    let chunks = block_on(
+        encode_body(input, Physical::Triples, JellyLimits::default())
+            .into_stream()
+            .collect::<Vec<_>>(),
+    );
+    assert!(chunks.len() > 1);
+    for chunk in chunks {
+        let chunk = chunk.unwrap();
+        let mut length = 0usize;
+        let mut prefix = 0usize;
+        for (i, &byte) in chunk.iter().enumerate() {
+            length |= usize::from(byte & 0x7f) << (7 * i);
+            prefix = i + 1;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        assert_eq!(
+            prefix + length,
+            chunk.len(),
+            "chunk must contain exactly one delimited frame"
+        );
+    }
+}

@@ -13,7 +13,7 @@ use crate::{
 use futures_util::StreamExt;
 use ikigai_core::{Body, ByteStream, Bytes, Error, Replay};
 use oxrdfio::{RdfFormat, RdfSerializer};
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 
 const CHUNK: usize = 8192;
 
@@ -120,6 +120,7 @@ struct EncoderState {
     input: ByteStream,
     chunk: Bytes,
     parser: TurtleFamilyParser,
+    quads: VecDeque<oxrdf::Quad>,
     scan: TurtleNames<'static>,
     labels: BlankNodeLabels,
     encoder: Option<JellyEncoder>,
@@ -145,6 +146,7 @@ fn encode(
         input,
         chunk: Bytes::new(),
         parser,
+        quads: VecDeque::new(),
         scan: TurtleNames::new(base.as_deref(), DEFAULT_MAX_PARSED_BYTES, arg),
         labels: BlankNodeLabels::new(),
         encoder: Some(JellyEncoder::with_limits(physical, limits)),
@@ -161,34 +163,31 @@ fn encode(
                 if state.encoder.is_none() {
                     return Ok(None);
                 }
-                let quads = state.parser.drain()?;
-                if !quads.is_empty() {
-                    state.pending = 0;
-                    let mut out = Vec::new();
-                    for quad in quads {
-                        if state.physical == Physical::Triples
-                            && !quad.graph_name.is_default_graph()
-                        {
-                            return Err(Error::InvalidArgument { name: state.arg.into(), detail: "a Jelly triples stream cannot contain a named graph; choose Physical::Quads or set from=application/n-quads".into() });
-                        }
-                        state.blank_node_bytes =
-                            state.blank_node_bytes.saturating_add(blank_cost(&quad));
-                        if state.blank_node_bytes > DEFAULT_MAX_PARSED_BYTES {
-                            return Err(Error::OverBudget { detail: format!(
-                                "{} has more than {DEFAULT_MAX_PARSED_BYTES} estimated bytes of blank node labels (DEFAULT_MAX_PARSED_BYTES), counting repeated occurrences. Split the document or use named nodes", state.arg
-                            ) });
-                        }
-                        out.extend(
-                            state
-                                .encoder
-                                .as_mut()
-                                .expect("encoder")
-                                .push(&state.labels.quad(quad))?,
-                        );
+                if let Some(quad) = state.quads.pop_front() {
+                    if state.physical == Physical::Triples && !quad.graph_name.is_default_graph() {
+                        return Err(Error::InvalidArgument { name: state.arg.into(), detail: "a Jelly triples stream cannot contain a named graph; choose Physical::Quads or set from=application/n-quads".into() });
                     }
+                    state.blank_node_bytes =
+                        state.blank_node_bytes.saturating_add(blank_cost(&quad));
+                    if state.blank_node_bytes > DEFAULT_MAX_PARSED_BYTES {
+                        return Err(Error::OverBudget { detail: format!(
+                            "{} has more than {DEFAULT_MAX_PARSED_BYTES} estimated bytes of blank node labels (DEFAULT_MAX_PARSED_BYTES), counting repeated occurrences. Split the document or use named nodes", state.arg
+                        ) });
+                    }
+                    let out = state
+                        .encoder
+                        .as_mut()
+                        .expect("encoder")
+                        .push(&state.labels.quad(quad))?;
                     if !out.is_empty() {
                         return Ok(Some((Bytes::from(out), state)));
                     }
+                    continue;
+                }
+                let quads = state.parser.drain()?;
+                if !quads.is_empty() {
+                    state.pending = 0;
+                    state.quads.extend(quads);
                     continue;
                 }
                 if state.ended {
