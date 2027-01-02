@@ -545,3 +545,93 @@ fn triple_term_labels_are_rewritten_and_counted() {
         assert!(error.to_string().contains("JellyLimits::blank_node_bytes"));
     }
 }
+
+#[test]
+fn converted_replays_charge_the_resident_input() {
+    let encoded = encode_body(
+        Body::from(TURTLE.as_bytes().to_vec()),
+        Physical::Triples,
+        JellyLimits::default(),
+    );
+    let Body::Replay(replay) = encoded else {
+        panic!("expected replay")
+    };
+    assert_eq!(replay.resident_bytes(), Some(TURTLE.len() as u64));
+    let decoded = decode_body(
+        Body::Replay(replay),
+        TextTarget::NQuads,
+        JellyLimits::default(),
+    );
+    let Body::Replay(replay) = decoded else {
+        panic!("expected replay")
+    };
+    assert_eq!(replay.resident_bytes(), Some(TURTLE.len() as u64));
+}
+
+#[test]
+fn decoder_yields_before_a_late_error_in_one_large_chunk() {
+    let input = (0..5000)
+        .map(|i| format!("<urn:s{i}> <urn:p> <urn:o> .\n"))
+        .collect::<String>();
+    let mut binary = block_on(
+        encode_body(
+            Body::from(input.into_bytes()),
+            Physical::Triples,
+            JellyLimits::default(),
+        )
+        .collect(4 << 20),
+    )
+    .unwrap()
+    .to_vec();
+    assert!(binary.len() > 8192);
+    binary.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff]);
+    let mut output = decode_body(
+        Body::from(binary),
+        TextTarget::NQuads,
+        JellyLimits::default(),
+    )
+    .into_stream();
+    assert!(!block_on(output.next()).unwrap().unwrap().is_empty());
+    assert!(block_on(output.try_collect::<Vec<_>>()).is_err());
+}
+
+#[test]
+fn blank_node_charge_accepts_exact_limit_and_rejects_one_less() {
+    let input = "_:label <urn:p> <urn:o> .\n";
+    let encode = |limit| {
+        block_on(
+            encode_body(
+                Body::from(input.as_bytes().to_vec()),
+                Physical::Triples,
+                JellyLimits::default().with_blank_node_bytes(limit),
+            )
+            .collect(100_000),
+        )
+    };
+    let exact = 512 + 4 * "label".len();
+    assert!(encode(exact).is_ok());
+    assert!(encode(exact - 1)
+        .unwrap_err()
+        .to_string()
+        .contains("JellyLimits::blank_node_bytes"));
+}
+
+#[test]
+fn blank_node_charge_includes_label_length() {
+    let encode = |label: &str| {
+        let input = format!("_:{label} <urn:p> <urn:o> .\n");
+        block_on(
+            encode_body(
+                Body::from(input.into_bytes()),
+                Physical::Triples,
+                JellyLimits::default().with_blank_node_bytes(512 + 4 * 5),
+            )
+            .collect(100_000),
+        )
+    };
+    assert!(encode("short").is_ok());
+    assert!(encode("longerlabel")
+        .unwrap_err()
+        .to_string()
+        .contains("JellyLimits::blank_node_bytes"));
+}

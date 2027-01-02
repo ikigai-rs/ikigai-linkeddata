@@ -592,3 +592,102 @@ fn opt_in_space_names_itself_and_describes_jelly() {
         assert!(input.summary.contains(MEDIA), "{}", input.summary);
     }
 }
+
+#[test]
+fn jelly_input_cannot_be_converted_to_jelly() {
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = issue(
+        &kernel,
+        &[("content", TTL.as_bytes()), ("as", MEDIA.as_bytes())],
+    )
+    .unwrap();
+    let error = issue(
+        &kernel,
+        &[
+            ("content", &binary.bytes),
+            ("from", MEDIA.as_bytes()),
+            ("as", MEDIA.as_bytes()),
+        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("already Jelly"), "{error}");
+}
+
+#[test]
+fn unknown_source_type_encodes_as_quads() {
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly().bind(
+        Exact::new("urn:test:unknown"),
+        Source {
+            media: "application/octet-stream",
+            bytes: NQ.as_bytes().to_vec(),
+        },
+    )));
+    let result = issue(
+        &kernel,
+        &[("src", b"urn:test:unknown"), ("as", MEDIA.as_bytes())],
+    )
+    .unwrap();
+    let decoded = decode_jelly(&result.bytes, JellyLimits::default(), "content").unwrap();
+    assert_eq!(decoded.physical, Some(Physical::Quads));
+    assert_eq!(decoded.quads[0].graph_name.to_string(), "<urn:g>");
+}
+
+#[test]
+fn late_stream_parse_error_carries_jelly_hint() {
+    use futures::{StreamExt, TryStreamExt};
+    use ikigai_core::{ByteStream, Bytes, ContentId, MemoryContentStore, Replay};
+    struct Input;
+    impl Replay for Input {
+        fn open(&self) -> ByteStream {
+            Box::pin(futures::stream::iter([
+                Ok(Bytes::from(format!(
+                    "@prefix ex: <urn:> .\n{}",
+                    TTL.repeat(100)
+                ))),
+                Ok(Bytes::from_static(b"<urn:broken> invalid .\n")),
+            ]))
+        }
+        fn len_hint(&self) -> Option<u64> {
+            Some(
+                (b"@prefix ex: <urn:> .\n".len()
+                    + TTL.len() * 100
+                    + b"<urn:broken> invalid .\n".len()) as u64,
+            )
+        }
+        fn validator(&self) -> Option<ContentId> {
+            Some(ContentId::of(
+                format!(
+                    "@prefix ex: <urn:> .\n{}<urn:broken> invalid .\n",
+                    TTL.repeat(100)
+                )
+                .as_bytes(),
+            ))
+        }
+    }
+    let store = Arc::new(MemoryContentStore::new(1 << 20));
+    let held = store.put_replay(Input).unwrap();
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly())).with_content_store(store);
+    let req = Request::new(Verb::Source, Iri::parse("urn:rdf:transrept").unwrap())
+        .with_arg("content", ArgRef::Content(held.id()))
+        .with_arg("as", ArgRef::Inline(b"application/n-triples".to_vec()));
+    let result = block_on(kernel.issue_body(req, &Capability::root())).unwrap();
+    let mut output = result.bytes.into_stream();
+    assert!(!block_on(output.next()).unwrap().unwrap().is_empty());
+    let error = block_on(output.try_collect::<Vec<_>>())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("from=application/x-jelly-rdf"), "{error}");
+}
+
+#[test]
+fn jelly_hint_follows_a_complete_sentence() {
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let error = issue(&kernel, &[("content", &[0xff]), ("as", b"text/turtle")])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("not valid UTF-8. If content is Jelly, add from=application/x-jelly-rdf."),
+        "{error}"
+    );
+}
