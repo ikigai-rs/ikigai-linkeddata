@@ -165,3 +165,61 @@ fn the_transreptor_declares_every_face_it_can_produce() {
         "declared outputs and transreptsTo must be the same list, in the same order"
     );
 }
+
+#[cfg(feature = "jelly")]
+#[test]
+fn jelly_space_conforms() {
+    let source = EndpointSpace::new().bind(
+        Exact::new("urn:example:conformance"),
+        FnEndpoint::new(SOURCE, |_: &Invocation<'_>| {
+            Ok(
+                Representation::new(ReprType::new("text/turtle"), BASE.as_bytes().to_vec())
+                    .cacheable(),
+            )
+        }),
+    );
+    let space: Arc<dyn Space> = Arc::new(Fallback::new(vec![
+        Arc::new(ikigai_rdf::space_with_jelly()) as Arc<dyn Space>,
+        Arc::new(source) as Arc<dyn Space>,
+    ]));
+    let store = Arc::new(MemoryContentStore::new(1024 * 1024));
+    let kernel = Kernel::new(space.clone()).with_content_store(store.clone());
+    let names = [
+        TRANSREPT,
+        UNION,
+        DIFF,
+        "rdf-jelly-graph",
+        "rdf-jelly-dataset",
+        "rdf-jelly-decoder",
+    ];
+    let suite = names
+        .iter()
+        .fold(Suite::new(), |suite, id| {
+            let fixture = if *id == "rdf-jelly-decoder" {
+                let quads = oxrdfio::RdfParser::from_format(oxrdfio::RdfFormat::Turtle)
+                    .for_slice(BASE.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let bytes =
+                    ikigai_rdf::jelly::encode_jelly(ikigai_rdf::jelly::Physical::Triples, &quads)
+                        .unwrap();
+                Fixture::new(*id, Verb::Source).arg_bytes("content", bytes)
+            } else {
+                Fixture::new(*id, Verb::Source).arg("content", BASE)
+            };
+            let fixture = if *id == UNION || *id == DIFF {
+                fixture.arg("with", WITH)
+            } else {
+                fixture
+            };
+            suite.fixture(fixture).pure(*id).cacheable(*id)
+        })
+        .own_all(names)
+        .inherit(SOURCE, "fixture source");
+    let report = suite
+        .body_space(space)
+        .body_input_store(store)
+        .run_blocking(&kernel);
+    eprintln!("{report}");
+    assert!(report.is_clean(), "{report}");
+}

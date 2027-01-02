@@ -289,12 +289,9 @@ impl JellyDecoder {
         };
         match RdfStreamType::try_from(o.stream_type) {
             Ok(RdfStreamType::Flat) => {}
-            Ok(RdfStreamType::Messages) => {
-                return Err(unsupported(
-                    "is a MESSAGES stream. Only FLAT streams are supported yet: RDF message \
-                     boundaries need a message-aware reader, which is not built",
-                ))
-            }
+            Ok(RdfStreamType::Messages) => return Err(unsupported(
+                "is a MESSAGES stream. Use JellyMessageDecoder to preserve RDF message boundaries",
+            )),
             Err(_) => {
                 return Err(malformed(
                     arg,

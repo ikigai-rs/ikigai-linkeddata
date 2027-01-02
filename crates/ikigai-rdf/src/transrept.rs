@@ -254,6 +254,324 @@ pub fn space() -> EndpointSpace {
         .named(space_iri("rdf"))
 }
 
+/// The RDF space with the opt-in Jelly face. The ordinary [`space`] does not advertise it.
+/// Jelly in `content` needs `from=application/x-jelly-rdf`; `src` uses its media type.
+#[cfg(feature = "jelly")]
+pub fn space_with_jelly() -> EndpointSpace {
+    space_with_jelly_limits(crate::jelly::JellyLimits::default()).named(space_iri("rdf-jelly"))
+}
+
+/// The opt-in Jelly face with host-selected decoder and encoder limits. The default decoder
+/// counts statements across the complete stream and refuses after 64 MiB of parsed data.
+#[cfg(feature = "jelly")]
+pub fn space_with_jelly_limits(limits: crate::jelly::JellyLimits) -> EndpointSpace {
+    EndpointSpace::new()
+        .bind(Exact::new("urn:rdf:union"), UnionEndpoint)
+        .bind(Exact::new("urn:rdf:diff"), DiffEndpoint)
+        .bind(
+            Exact::new("urn:rdf:transrept"),
+            JellyTransreptEndpoint { limits },
+        )
+        .bind(
+            Exact::new("urn:rdf:jelly-graph"),
+            JellyEncodeEndpoint {
+                limits,
+                physical: crate::jelly::Physical::Triples,
+            },
+        )
+        .bind(
+            Exact::new("urn:rdf:jelly-dataset"),
+            JellyEncodeEndpoint {
+                limits,
+                physical: crate::jelly::Physical::Quads,
+            },
+        )
+        .bind(
+            Exact::new("urn:rdf:jelly-decoder"),
+            JellyDecodeEndpoint { limits },
+        )
+}
+
+#[cfg(feature = "jelly")]
+struct JellyTransreptEndpoint {
+    limits: crate::jelly::JellyLimits,
+}
+
+#[cfg(feature = "jelly")]
+const JELLY_MEDIA: &str = "application/x-jelly-rdf";
+
+#[cfg(feature = "jelly")]
+fn jelly_hint(mut error: Error) -> Error {
+    let detail = match &mut error {
+        Error::InvalidArgument { name, detail } if name == "content" => detail,
+        Error::Endpoint(detail) if detail.contains("RDF parse error") => detail,
+        _ => return error,
+    };
+    detail.push_str(" If content is Jelly, add from=application/x-jelly-rdf.");
+    error
+}
+
+#[cfg(feature = "jelly")]
+#[async_trait::async_trait]
+impl Endpoint for JellyTransreptEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        let answer = self.invoke_body(inv).await?;
+        let bytes = inv.collect(answer.bytes).await?;
+        Ok(Representation::new(answer.repr_type, bytes.to_vec()).cacheable())
+    }
+
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<Body>> {
+        use crate::jelly::{
+            body::{decode_body_from, encode_body_from, TextTarget},
+            Physical,
+        };
+        let target = inv.optional_str("as")?.unwrap_or("text/turtle");
+        let from = inv.optional_str("from")?;
+        let is_jelly = |s: &str| media_base(s).eq_ignore_ascii_case(JELLY_MEDIA);
+        if let Some(from) = from {
+            if !is_jelly(from) && source_format(media_base(from)).is_none() {
+                return Err(Error::InvalidArgument {
+                    name: "from".into(),
+                    detail: "unknown input media type; choose application/x-jelly-rdf, text/turtle, application/n-quads, application/trig, application/n-triples, application/rdf+xml or application/ld+json".into(),
+                });
+            }
+        }
+        let to_jelly = is_jelly(target);
+        if !to_jelly && format_for(target).is_none() && media_base(target) != "text/html" {
+            return Err(Error::InvalidArgument {
+                name: "as".into(),
+                detail: format!("unknown target `{target}`. Choose text/turtle, application/n-triples, application/n-quads, application/trig, application/rdf+xml, application/ld+json, text/html or {JELLY_MEDIA}"),
+            });
+        }
+        let source = given(inv, "src");
+        if source && given(inv, "content") {
+            return Err(both_given());
+        }
+        if !source && !to_jelly && from.is_none() {
+            // Untyped content is parsed as text. Keep streaming line conversions
+            // lazy and offer the same remedy for failures during a later poll.
+            let answer = TransreptEndpoint
+                .invoke_body(inv)
+                .await
+                .map_err(jelly_hint)?;
+            return Ok(answer.map_body(|body| match body {
+                Body::Once(stream) => Body::once(stream.map(|item| item.map_err(jelly_hint))),
+                other => other,
+            }));
+        }
+        let (body, media, base, arg) = if source {
+            let src = inv.inline_str("src")?;
+            let resolved = resolve_src_body(inv, src).await?;
+            (
+                resolved.bytes,
+                Some(resolved.repr_type.media_type),
+                Some(src.trim().to_string()),
+                "src",
+            )
+        } else {
+            (inv.content_body("content").await?, None, None, "content")
+        };
+        let input_media = from.or(media.as_deref());
+        let from_jelly = input_media.is_some_and(is_jelly);
+        if from_jelly && to_jelly {
+            return Err(Error::InvalidArgument { name: "as".into(), detail: "the input is already Jelly; choose text/turtle, application/n-quads or application/trig".into() });
+        }
+        if to_jelly {
+            let physical = match input_media.and_then(|media| source_format(media_base(media))) {
+                Some(RdfFormat::Turtle | RdfFormat::NTriples) => Physical::Triples,
+                Some(RdfFormat::NQuads | RdfFormat::TriG) => Physical::Quads,
+                None if !source && from.is_none() => Physical::Triples,
+                None if source && from.is_none() => Physical::Quads,
+                _ => return Err(Error::InvalidArgument { name: "from".into(), detail: "Jelly encoding accepts Turtle, TriG, N-Triples or N-Quads; choose one of those input formats".into() }),
+            };
+            let body = encode_body_from(body, physical, self.limits, base, arg);
+            return Ok(Representation::from_body(ReprType::new(JELLY_MEDIA), body).cacheable());
+        }
+        if from_jelly {
+            let (format, target) = match format_for(target) {
+                Some(RdfFormat::Turtle) => (RdfFormat::Turtle, TextTarget::Turtle),
+                Some(RdfFormat::NQuads) => (RdfFormat::NQuads, TextTarget::NQuads),
+                Some(RdfFormat::TriG) => (RdfFormat::TriG, TextTarget::TriG),
+                _ => return Err(Error::InvalidArgument { name: "as".into(), detail: "Jelly input can be written as text/turtle, application/n-quads or application/trig; choose one of those targets".into() }),
+            };
+            let body = decode_body_from(body, target, self.limits, arg);
+            return Ok(Representation::from_body(
+                ReprType::new(format.media_type()).with_param("charset", "utf-8"),
+                body,
+            )
+            .cacheable());
+        }
+        // Honor an explicit input type on both the buffered and streamed paths.
+        // Reuse the opened body so a live source is read only once.
+        let from = input_media.and_then(|media| source_format(media_base(media)));
+        let held = match (streams_to(target), body) {
+            (Some(to), Body::Once(stream)) => {
+                sniff_source_stream(stream, from)
+                    .await?
+                    .lines(arg, to, base.clone())
+            }
+            (Some(to), Body::Replay(replay)) => sniff_source_stream(replay.open(), from)
+                .await?
+                .lines(arg, to, base.clone()),
+            (_, body) => Err(body),
+        };
+        match held {
+            Ok(stream) => Ok(Representation::from_body(
+                ReprType::new(format_for(target).expect("stream target").media_type())
+                    .with_param("charset", "utf-8"),
+                Body::Once(stream),
+            )
+            .cacheable()),
+            Err(body) => {
+                let bytes = inv.collect(body).await?;
+                let (media, bytes) =
+                    transrept_document(&bytes, arg, target, from, base.as_deref())?;
+                Ok(transrepted(&media, bytes).into_body())
+            }
+        }
+    }
+
+    fn name(&self) -> &str {
+        "rdf-transrept"
+    }
+    fn describe(&self) -> Description {
+        // Direct calls can name the input with from=. Keep the automatic edges
+        // separate: adding Jelly to the Cartesian product would also advertise
+        // unsupported pairs such as RDF/XML to Jelly.
+        let mut description = TransreptEndpoint.describe().output(JELLY_MEDIA);
+        let target = description
+            .inputs
+            .iter_mut()
+            .find(|input| input.name == "as")
+            .expect("transrept has an as argument");
+        target.summary.push_str(". For Turtle-family input, choose application/x-jelly-rdf to write Jelly. To read Jelly content, set from=application/x-jelly-rdf");
+        description.input(
+            ArgSpec::new("from")
+                .summary(
+                    "input media type, required as from=application/x-jelly-rdf for Jelly in content. Otherwise src uses its media type. The default Jelly reader counts the whole stream against a 64 MiB parsed-data limit. Split larger exports or ask the host to raise JellyLimits::parsed_bytes",
+                )
+                .class(XSD_STRING)
+                .optional(),
+        )
+    }
+}
+
+// Core passes a transreptor only content and its target, not the input media type. Separate
+// encoder endpoints retain the graph/dataset choice in their selected endpoint, while the
+// ordinary transreptor keeps every preexisting route.
+#[cfg(feature = "jelly")]
+struct JellyEncodeEndpoint {
+    limits: crate::jelly::JellyLimits,
+    physical: crate::jelly::Physical,
+}
+
+#[cfg(feature = "jelly")]
+#[async_trait::async_trait]
+impl Endpoint for JellyEncodeEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        let answer = self.invoke_body(inv).await?;
+        let bytes = inv.collect(answer.bytes).await?;
+        Ok(Representation::new(answer.repr_type, bytes.to_vec()).cacheable())
+    }
+
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<Body>> {
+        let target = inv.optional_str("as")?.unwrap_or(JELLY_MEDIA);
+        if !media_base(target).eq_ignore_ascii_case(JELLY_MEDIA) {
+            return Err(Error::InvalidArgument {
+                name: "as".into(),
+                detail: "this encoder writes application/x-jelly-rdf; choose that target".into(),
+            });
+        }
+        let body = inv.content_body("content").await?;
+        let encoded = crate::jelly::body::encode_body(body, self.physical, self.limits);
+        Ok(Representation::from_body(ReprType::new(JELLY_MEDIA), encoded).cacheable())
+    }
+
+    fn name(&self) -> &str {
+        match self.physical {
+            crate::jelly::Physical::Triples => "rdf-jelly-graph",
+            crate::jelly::Physical::Quads => "rdf-jelly-dataset",
+        }
+    }
+
+    fn describe(&self) -> Description {
+        let from = match self.physical {
+            crate::jelly::Physical::Triples => ["text/turtle", "application/n-triples"],
+            crate::jelly::Physical::Quads => ["application/n-quads", "application/trig"],
+        };
+        Description::new(self.name())
+            .title("Jelly RDF encoding")
+            .summary("Encode a Turtle-family RDF body as delimited Jelly-RDF.")
+            .verb(Verb::Source)
+            .input(
+                ArgSpec::new("content")
+                    .summary("RDF document to encode")
+                    .class(XSD_STRING)
+                    .reads_body(),
+            )
+            .input(
+                ArgSpec::new("as")
+                    .summary("application/x-jelly-rdf")
+                    .class(XSD_STRING)
+                    .default_value(JELLY_MEDIA),
+            )
+            .output(JELLY_MEDIA)
+            .transreptor(from, [JELLY_MEDIA])
+            .incremental()
+            .fails(FailureClass::OverBudget)
+    }
+}
+
+// A distinct input route carries the media type in the endpoint selection, since the core
+// executor passes a body and target but not the body's source media type as an argument.
+#[cfg(feature = "jelly")]
+struct JellyDecodeEndpoint {
+    limits: crate::jelly::JellyLimits,
+}
+
+#[cfg(feature = "jelly")]
+#[async_trait::async_trait]
+impl Endpoint for JellyDecodeEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        let answer = self.invoke_body(inv).await?;
+        let bytes = inv.collect(answer.bytes).await?;
+        Ok(Representation::new(answer.repr_type, bytes.to_vec()).cacheable())
+    }
+
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<Body>> {
+        use crate::jelly::body::{decode_body, TextTarget};
+        let target = inv.optional_str("as")?.unwrap_or("text/turtle");
+        let (format, target) = match format_for(target) {
+            Some(RdfFormat::Turtle) => (RdfFormat::Turtle, TextTarget::Turtle),
+            Some(RdfFormat::NQuads) => (RdfFormat::NQuads, TextTarget::NQuads),
+            Some(RdfFormat::TriG) => (RdfFormat::TriG, TextTarget::TriG),
+            _ => return Err(Error::InvalidArgument { name: "as".into(), detail: "Jelly input can be written as text/turtle, application/n-quads or application/trig; choose one of those targets".into() }),
+        };
+        let body = decode_body(inv.content_body("content").await?, target, self.limits);
+        Ok(Representation::from_body(
+            ReprType::new(format.media_type()).with_param("charset", "utf-8"),
+            body,
+        )
+        .cacheable())
+    }
+
+    fn name(&self) -> &str {
+        "rdf-jelly-decoder"
+    }
+
+    fn describe(&self) -> Description {
+        Description::new(self.name())
+            .title("Jelly RDF decoding")
+            .summary("Decode delimited Jelly-RDF as Turtle, TriG or N-Quads. The default reader counts the whole stream against a 64 MiB parsed-data limit; split larger exports or ask the host to raise JellyLimits.")
+            .verb(Verb::Source)
+            .input(ArgSpec::new("content").summary("raw delimited Jelly-RDF bytes to decode").class("http://www.w3.org/2001/XMLSchema#base64Binary").reads_body())
+            .input(ArgSpec::new("as").summary("text/turtle, application/n-quads or application/trig").class(XSD_STRING).default_value("text/turtle"))
+            .output("text/turtle").output("application/n-quads").output("application/trig")
+            .transreptor([JELLY_MEDIA], ["text/turtle", "application/n-quads", "application/trig"])
+            .incremental().fails(FailureClass::OverBudget)
+    }
+}
+
 /// `urn:rdf:transrept` — the RDF document in `content` (piped or named), or the resource
 /// `src=` names, re-serialized as `as` (default Turtle).
 struct TransreptEndpoint;
@@ -1055,6 +1373,32 @@ mod tests {
 <urn:event:2> <urn:p:summary> "Dinner" ."#;
     const GRAPH_B: &str = r#"<urn:event:2> <urn:p:summary> "Dinner" .
 <urn:event:3> <urn:p:summary> "Dentist" ."#;
+
+    #[cfg(feature = "jelly")]
+    #[test]
+    fn buffered_jelly_answer_is_cacheable() {
+        // Kernel::issue also dispatches through invoke_body. Exercise the endpoint's
+        // buffered entry point directly through a forwarding test endpoint.
+        struct Buffered;
+        #[async_trait::async_trait]
+        impl Endpoint for Buffered {
+            async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+                JellyTransreptEndpoint {
+                    limits: Default::default(),
+                }
+                .invoke(inv)
+                .await
+            }
+        }
+        let kernel = Kernel::new(Arc::new(
+            EndpointSpace::new().bind(Exact::new("urn:test:buffered"), Buffered),
+        ));
+        let request = Request::new(Verb::Source, Iri::parse("urn:test:buffered").unwrap())
+            .with_arg("content", ArgRef::Inline(GRAPH_A.as_bytes().to_vec()))
+            .with_arg("as", ArgRef::Inline(JELLY_MEDIA.as_bytes().to_vec()));
+        let answer = block_on(kernel.issue(request, &Capability::root())).unwrap();
+        assert_eq!(answer.expiry, ikigai_core::Expiry::Never);
+    }
 
     fn graph_kernel() -> Kernel {
         // urn:test:b serves GRAPH_B so with= can resolve by reference.
