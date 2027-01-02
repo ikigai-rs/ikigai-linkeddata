@@ -55,6 +55,18 @@ fn default_space_does_not_advertise_jelly_but_opt_in_does() {
     assert!(enabled
         .select_transreptor("application/rdf+xml", "text/html")
         .is_some());
+    for endpoint in [
+        "urn:rdf:transrept",
+        "urn:rdf:jelly-graph",
+        "urn:rdf:jelly-dataset",
+    ] {
+        let description = enabled.describe_pattern(endpoint).unwrap();
+        assert_eq!(
+            description.outputs,
+            description.transreption().unwrap().to,
+            "{endpoint}"
+        );
+    }
 }
 
 #[test]

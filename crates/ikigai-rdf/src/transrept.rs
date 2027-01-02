@@ -415,7 +415,6 @@ impl Endpoint for JellyTransreptEndpoint {
                     .class(XSD_STRING)
                     .optional(),
             )
-            .output(JELLY_MEDIA)
     }
 }
 
