@@ -69,8 +69,8 @@
 //! Count rows as they arrive and bytes on each write ([`CappedWriter`]). JSON-LD conversion
 //! requires the complete dataset and returns a string, so the byte limit bounds the returned
 //! answer but cannot bound the memory used to construct that string. An
-//! answer over the bound is refused with [`Error::InvalidArgument`] on `query` ([`too_large`]),
-//! the kind the algebra bounds use, and no part of it leaves: a bound refuses, it never
+//! answer over the bound is refused with [`Error::OverBudget`] ([`too_large`]),
+//! and no part of it leaves: a bound refuses, it never
 //! truncates.
 //!
 //! The space's bound is the host's, set when it builds the space ([`crate::space_with_bounds`],
@@ -178,15 +178,8 @@ pub fn effective_budget(requested: Option<&str>, ceiling: Duration) -> Result<Du
     }
 }
 
-/// The refusal for work stopped at its deadline. Transient by `ikigai_core`'s rules, and never
-/// cached: unlike [`too_large`] it states no failure expiry (ledger #2681 considered it). A
-/// refusal by size is a function of the query, its bounds and its sources, the same on every
-/// machine. A refusal by time is a function of those AND of how busy the host was: a query
-/// that crossed its deadline while the host was loaded may fit when it is not, and a cached
-/// `Timeout` would refuse it to every caller for the whole expiry, a burst of load turned into
-/// minutes of wrong refusals. The cost it would save is also bounded already, by the budget
-/// itself, which a host's anonymous door keeps small; a size refusal's work has no such bound
-/// below the time budget, which is why that one is cached.
+/// The refusal for work stopped at its deadline. It is transient and never cached: a query
+/// that crossed its deadline while the host was loaded may fit when it is not.
 pub fn timeout(budget: Duration, what: &str) -> Error {
     Error::Timeout(format!(
         "Narrow the query — fewer joins, a bound subject, a LIMIT — or ask the host for a larger \
@@ -441,45 +434,31 @@ pub enum Measure {
     Bytes,
 }
 
-/// How long a refusal by [`too_large`] over a per-query dataset may be served again without
-/// recomputing it: **5 minutes**, [`ikigai_core`]'s default failure ceiling (ledger #2681).
-///
-/// The refusal is a function of the query, its bounds and its `graph=` sources, so it is as
-/// cacheable as the answer it refused would have been, and it is no cheaper: a full-river
-/// SELECT over about 3,900 feeds is refused at [`DEFAULT_MAX_BYTES`] after about 5.8 s of work
-/// (scale round 2026-10-30, F2), and before this every read paid that again. The kernel hangs
-/// the cached refusal from the threads of every source the query read, so a cut of any of
-/// them drops it at once; this bound covers what no thread names, such as a host that rebuilds
-/// its space with a larger bound over the same kernel. The kernel clamps it to its own failure
-/// ceiling ([`ikigai_core::Kernel::with_failure_ceiling`]) and to the sources' own expiries.
-///
-/// Stated with [`expire_too_large`]. Not stated over a shared store: its raw-handle writes cut
-/// no thread, so nothing would drop a refusal that a write made wrong, which is why its answers
-/// are uncacheable too. And not on the time budget's [`timeout`]: see there.
+/// Maximum lifetime of a per-query dataset's size refusal. A source cut, an earlier
+/// source expiry or the kernel's failure ceiling can shorten it.
 pub const TOO_LARGE_EXPIRY: Duration = Duration::from_secs(300);
 
 /// The sentence every [`too_large`] refusal carries, and [`is_too_large`] recognizes.
 // Ledger #970: size refusals must distinguish a refused answer from a partial one.
 const NOT_TRUNCATED: &str = "It was refused, not truncated: no part of it was sent.";
 
-/// Whether `error` is a [`too_large`] refusal, by the row or the byte bound.
+/// Whether `error` is a size refusal produced by [`too_large`].
 pub fn is_too_large(error: &Error) -> bool {
-    matches!(error, Error::InvalidArgument { name, detail }
-        if name == "query" && detail.contains(NOT_TRUNCATED))
+    matches!(error, Error::OverBudget { detail } if detail.contains(NOT_TRUNCATED))
 }
 
-/// State [`TOO_LARGE_EXPIRY`] on `inv` when `outcome` is a [`too_large`] refusal, so the kernel
-/// caches it until then or until a cut of a thread it read (ledger #2681). Only for an answer
-/// that is itself cacheable: the per-query dataset's. Any other outcome states nothing.
+/// Allow the kernel to cache a [size refusal](too_large) over a per-query dataset.
+/// Only pass an answer bounded by endpoint configuration or request arguments.
+/// Never use this for a shared store, a caller's remaining memory or a deadline.
 pub fn expire_too_large<T>(inv: &Invocation<'_>, outcome: &Result<T>) {
     if matches!(outcome, Err(error) if is_too_large(error)) {
         inv.failure_expires_in(TOO_LARGE_EXPIRY);
+        inv.failure_is_own_bound();
     }
 }
 
-/// The refusal for an answer over its [`AnswerBound`]: [`Error::InvalidArgument`] on `query`,
-/// naming the bound, its value and the cure. Over a per-query dataset it is cached for
-/// [`TOO_LARGE_EXPIRY`] ([`expire_too_large`]); over a shared store never.
+/// The refusal for an answer over its [`AnswerBound`]: [`Error::OverBudget`],
+/// naming the bound, its value and the cure. See [`expire_too_large`] for caching.
 ///
 /// ```
 /// use ikigai_sparql::budget::{too_large, Measure};
@@ -495,8 +474,7 @@ pub fn too_large(measure: Measure, bound: u64) -> Error {
         Measure::Triples => ("triples", "max_rows"),
         Measure::Bytes => ("bytes", "max_bytes"),
     };
-    Error::InvalidArgument {
-        name: "query".to_string(),
+    Error::OverBudget {
         detail: format!(
             "Add LIMIT, narrow the query, or ask the host for more: the answer exceeds {bound} \
              {unit}. {NOT_TRUNCATED} A request's `{arg}=` can only lower this bound"
@@ -900,19 +878,22 @@ mod tests {
 
     #[test]
     fn answer_refusals_preserve_consumer_clauses() {
-        for (measure, unit) in [
-            (Measure::Rows, "rows"),
-            (Measure::Triples, "triples"),
-            (Measure::Bytes, "bytes"),
+        for (measure, unit, arg) in [
+            (Measure::Rows, "rows", "max_rows"),
+            (Measure::Triples, "triples", "max_rows"),
+            (Measure::Bytes, "bytes", "max_bytes"),
         ] {
             let error = too_large(measure, 5);
-            let expected = format!(
-                "Add LIMIT, narrow the query, or ask the host for more: the answer exceeds 5 {unit}."
-            );
-            assert!(
-                matches!(&error, Error::InvalidArgument { detail, .. }
-                if detail.starts_with(&expected)),
-                "{error}"
+            assert!(is_too_large(&error));
+            let Error::OverBudget { detail } = error else {
+                panic!("expected an answer bound refusal, got {error:?}");
+            };
+            assert_eq!(
+                detail,
+                format!(
+                    "Add LIMIT, narrow the query, or ask the host for more: the answer exceeds 5 {unit}. \
+                     It was refused, not truncated: no part of it was sent. A request's `{arg}=` can only lower this bound"
+                )
             );
         }
     }
@@ -950,7 +931,7 @@ mod tests {
             ),
         ] {
             assert!(
-                matches!(&error, Error::InvalidArgument { detail, .. }
+                matches!(&error, Error::InvalidArgument { detail, .. } | Error::OverBudget { detail }
                 if detail.starts_with(action) && detail.contains(clause)),
                 "{error}"
             );

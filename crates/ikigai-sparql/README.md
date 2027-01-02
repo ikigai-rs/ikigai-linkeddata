@@ -540,10 +540,10 @@ Every answer is now bounded in size, and **refused, never truncated**, past the 
 serialized** — the row past the bound is refused before it is written, and every write the
 serializer makes goes through a writer that refuses the one past the byte bound — so an
 answer never grows in memory past its bound. The same 939-byte query is now refused in
-127 ms. The refusal is `InvalidArgument` on `query`, the kind the algebra bounds use:
+127 ms. The refusal is `OverBudget`:
 
 ```text
-invalid argument `query`: Add LIMIT, narrow the query, or ask the host for more: the answer
+over budget: Add LIMIT, narrow the query, or ask the host for more: the answer
 exceeds 100000 rows. It was refused, not truncated: no part of it was sent. A request's
 `max_rows=` can only lower this bound
 ```
@@ -552,16 +552,17 @@ exceeds 100000 rows. It was refused, not truncated: no part of it was sent. A re
 The heaviest legitimate answer found in the ecosystem is 11,445 triples. A caller that wants
 more pages with `LIMIT` and `OFFSET`.
 
-### A refusal by size is cached
+### A refusal by size is typed
 
-Over a per-query dataset (`space()` and its `space_with_*` siblings without a store) the
-refusal states a **failure expiry** of `budget::TOO_LARGE_EXPIRY`, 5 minutes (ledger #2681,
-core 0.2.9's negative caching), so the kernel serves it again instead of recomputing it: a
-full-river SELECT over about 3,900 feeds is refused at 16 MiB after about 5.8 s, and each read
-paid that again. The cached refusal hangs from every `graph=` source's thread, so a cut of any
-one drops it; the kernel also clamps it to its failure ceiling and to the sources' own expiries.
-Over a shared store it is never cached: raw-handle writes cut no thread. Nor is the time
-budget's `Timeout`, whose outcome depends on how busy the host was, not only on the inputs.
+A passed row, triple or byte bound returns `Error::OverBudget`, with its value and unit in
+its detail. The HTTP status changes from 400 to 422. Syntax errors and capability denials
+keep their own error types.
+
+Over a per-query dataset a kernel with a clock can serve the refusal for up to five minutes
+(`budget::TOO_LARGE_EXPIRY`). A cut of any `graph=` source drops it. The kernel also
+applies its failure ceiling and the sources' own expiries. Shared stores remain uncached
+because raw writes cut no thread. Timeouts and exhaustion of a caller's memory budget
+are specific to one run and are never cached here.
 
 ### How a host raises it
 
