@@ -19,6 +19,7 @@ const CHUNK: usize = 8192;
 
 /// Text syntax to write when decoding a Jelly body.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum TextTarget {
     /// A single graph. Named graphs are refused; use [`TextTarget::NQuads`] for a dataset.
     Turtle,
@@ -75,8 +76,12 @@ impl Replay for BytesReplay {
 /// Convert a Turtle-family byte body to delimited Jelly. A stable input remains replayable;
 /// a one-shot input remains one-shot. Parser errors and upstream errors end the output as errors.
 /// Choose `Quads` for N-Quads or TriG; `Triples` refuses a named graph. The encoder refuses
-/// more than [`DEFAULT_MAX_PARSED_BYTES`] of input without a completed statement, and the same
-/// budget for an estimate of blank-node labels counting every occurrence, including repeats.
+/// more than [`DEFAULT_MAX_PARSED_BYTES`] of input without a completed statement, and limits distinct
+/// blank node labels to [`JellyLimits::blank_node_bytes`] estimated bytes.
+///
+/// A live source may wait for a full batch (1,024 statements or half the frame limit).
+/// The next statement or clean EOF flushes a pending batch. Hosts must enforce a time
+/// limit too. A document with a 60 KB prefix can take seconds per megabyte to encode.
 pub fn encode_body(input: Body, physical: Physical, limits: JellyLimits) -> Body {
     encode_body_from(input, physical, limits, None, "content")
 }
@@ -126,7 +131,7 @@ struct EncoderState {
     encoder: Option<JellyEncoder>,
     ended: bool,
     pending: usize,
-    blank_node_bytes: usize,
+    max_blank_node_bytes: usize,
     arg: &'static str,
     physical: Physical,
 }
@@ -152,7 +157,7 @@ fn encode(
         encoder: Some(JellyEncoder::with_limits(physical, limits)),
         ended: false,
         pending: 0,
-        blank_node_bytes: 0,
+        max_blank_node_bytes: limits.blank_node_bytes,
         arg,
         physical,
     };
@@ -165,20 +170,15 @@ fn encode(
                 }
                 if let Some(quad) = state.quads.pop_front() {
                     if state.physical == Physical::Triples && !quad.graph_name.is_default_graph() {
-                        return Err(Error::InvalidArgument { name: state.arg.into(), detail: "a Jelly triples stream cannot contain a named graph; choose Physical::Quads or set from=application/n-quads".into() });
+                        return Err(Error::InvalidArgument { name: state.arg.into(), detail: "a Jelly triples stream cannot contain a named graph. Send the document to urn:rdf:jelly-dataset or choose Physical::Quads".into() });
                     }
-                    state.blank_node_bytes =
-                        state.blank_node_bytes.saturating_add(blank_cost(&quad));
-                    if state.blank_node_bytes > DEFAULT_MAX_PARSED_BYTES {
+                    let quad = state.labels.quad(quad);
+                    if state.labels.estimated_bytes > state.max_blank_node_bytes {
                         return Err(Error::OverBudget { detail: format!(
-                            "{} has more than {DEFAULT_MAX_PARSED_BYTES} estimated bytes of blank node labels (DEFAULT_MAX_PARSED_BYTES), counting repeated occurrences. Split the document or use named nodes", state.arg
+                            "{} has more than {} estimated bytes of distinct blank node labels. Split the document, use named nodes or ask the host to raise JellyLimits::blank_node_bytes", state.arg, state.max_blank_node_bytes
                         ) });
                     }
-                    let out = state
-                        .encoder
-                        .as_mut()
-                        .expect("encoder")
-                        .push(&state.labels.quad(quad))?;
+                    let out = state.encoder.as_mut().expect("encoder").push(&quad)?;
                     if !out.is_empty() {
                         return Ok(Some((Bytes::from(out), state)));
                     }
@@ -219,36 +219,27 @@ fn encode(
     ))
 }
 
-// Each occurrence is charged, even if it repeats a label already in the relabeler. This
-// conservative count bounds the relabeler's two maps without retaining a third set of labels.
-fn blank_cost(quad: &oxrdf::Quad) -> usize {
-    fn node(node: &oxrdf::BlankNode) -> usize {
-        512usize.saturating_add(node.as_str().len().saturating_mul(4))
+// The serializer owns its writer until finish. Track the actual escaped byte count
+// so even an unusually compact frame can be delivered in small pieces.
+struct TextPiece<'a> {
+    bytes: Vec<u8>,
+    size: &'a std::cell::Cell<usize>,
+}
+
+impl std::io::Write for TextPiece<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes.extend_from_slice(buf);
+        self.size.set(self.bytes.len());
+        Ok(buf.len())
     }
-    fn subject(subject: &oxrdf::NamedOrBlankNode) -> usize {
-        match subject {
-            oxrdf::NamedOrBlankNode::BlankNode(b) => node(b),
-            _ => 0,
-        }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
-    fn object(term: &oxrdf::Term) -> usize {
-        match term {
-            oxrdf::Term::BlankNode(b) => node(b),
-            #[cfg(feature = "rdf-12")]
-            oxrdf::Term::Triple(t) => subject(&t.subject).saturating_add(object(&t.object)),
-            _ => 0,
-        }
-    }
-    let graph = match &quad.graph_name {
-        oxrdf::GraphName::BlankNode(b) => node(b),
-        _ => 0,
-    };
-    subject(&quad.subject)
-        .saturating_add(object(&quad.object))
-        .saturating_add(graph)
 }
 
 struct DecoderState {
+    quads: std::vec::IntoIter<oxrdf::Quad>,
     input: ByteStream,
     chunk: Bytes,
     decoder: Option<JellyDecoder>,
@@ -263,6 +254,7 @@ fn decode(
     arg: &'static str,
 ) -> ByteStream {
     let state = DecoderState {
+        quads: Default::default(),
         input,
         chunk: Bytes::new(),
         decoder: Some(JellyDecoder::new(limits, arg)),
@@ -272,7 +264,7 @@ fn decode(
     Box::pin(futures_util::stream::try_unfold(
         state,
         |mut state| async move {
-            loop {
+            while state.quads.as_slice().is_empty() {
                 if state.chunk.is_empty() {
                     match state.input.next().await {
                         Some(chunk) => state.chunk = chunk?,
@@ -283,36 +275,45 @@ fn decode(
                     }
                 }
                 let size = state.chunk.len().min(CHUNK);
-                let quads = state
+                state.quads = state
                     .decoder
                     .as_mut()
                     .expect("decoder")
-                    .feed(&state.chunk.split_to(size))?;
-                if quads.is_empty() {
-                    continue;
-                }
-                let format = match state.target {
-                    TextTarget::Turtle => RdfFormat::Turtle,
-                    TextTarget::NQuads => RdfFormat::NQuads,
-                    TextTarget::TriG => RdfFormat::TriG,
-                };
-                let mut out = Vec::new();
-                let mut serializer = RdfSerializer::from_format(format).for_writer(&mut out);
-                for quad in quads {
-                    if matches!(state.target, TextTarget::Turtle)
-                        && !quad.graph_name.is_default_graph()
-                    {
-                        return Err(Error::InvalidArgument { name: state.arg.into(), detail: "the Jelly dataset contains named graphs, which Turtle cannot represent; choose application/trig or application/n-quads".into() });
-                    }
-                    serializer
-                        .serialize_quad(&quad)
-                        .map_err(|e| Error::Endpoint(format!("RDF serialize error in {}: {e}. Choose compatible RDF terms or another format", state.arg)))?;
-                }
-                serializer
-                    .finish()
-                    .map_err(|e| Error::Endpoint(format!("RDF serialize error in {}: {e}. Choose compatible RDF terms or another format", state.arg)))?;
-                return Ok(Some((Bytes::from(out), state)));
+                    .feed(&state.chunk.split_to(size))?
+                    .into_iter();
             }
+            let format = match state.target {
+                TextTarget::Turtle => RdfFormat::Turtle,
+                TextTarget::NQuads => RdfFormat::NQuads,
+                TextTarget::TriG => RdfFormat::TriG,
+            };
+            let size = std::cell::Cell::new(0);
+            let out = TextPiece {
+                bytes: Vec::new(),
+                size: &size,
+            };
+            let mut serializer = RdfSerializer::from_format(format).for_writer(out);
+            let serialize_error = |error: std::io::Error| {
+                Error::Endpoint(format!(
+                    "RDF serialize error in {}: {error}. Choose compatible RDF terms or another format",
+                    state.arg
+                ))
+            };
+            for quad in state.quads.by_ref() {
+                if matches!(state.target, TextTarget::Turtle) && !quad.graph_name.is_default_graph()
+                {
+                    return Err(Error::InvalidArgument {
+                        name: state.arg.into(),
+                        detail: "the Jelly dataset contains named graphs, which Turtle cannot represent. Choose application/trig or application/n-quads".into(),
+                    });
+                }
+                serializer.serialize_quad(&quad).map_err(serialize_error)?;
+                if size.get() >= 64 * 1024 {
+                    break;
+                }
+            }
+            let out = serializer.finish().map_err(serialize_error)?;
+            Ok(Some((Bytes::from(out.bytes), state)))
         },
     ))
 }

@@ -9,6 +9,7 @@ use prost::Message;
 
 /// One statement or the end of an RDF Message. Statements before a later error are provisional.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MessageEvent {
     /// A statement in the current RDF Message.
     Statement(Quad),
@@ -28,6 +29,13 @@ pub struct JellyMessageDecoder {
     messages: bool,
     pending: u64,
     failed: bool,
+}
+
+impl std::fmt::Debug for JellyMessageDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JellyMessageDecoder")
+            .finish_non_exhaustive()
+    }
 }
 
 impl JellyMessageDecoder {

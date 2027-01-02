@@ -77,11 +77,12 @@ fn default_space_does_not_advertise_jelly_but_opt_in_does() {
         "urn:rdf:jelly-decoder",
     ] {
         let description = enabled.describe_pattern(endpoint).unwrap();
-        assert_eq!(
-            description.outputs,
-            description.transreption().unwrap().to,
-            "{endpoint}"
-        );
+        let mut expected = description.transreption().unwrap().to.clone();
+        if endpoint == "urn:rdf:transrept" {
+            // Automatic Jelly conversion uses the dedicated, format-specific routes.
+            expected.push(MEDIA.into());
+        }
+        assert_eq!(description.outputs, expected, "{endpoint}");
     }
 }
 
@@ -393,4 +394,201 @@ fn core_plan_passes_binary_content_to_the_selected_decoder() {
     let req = Request::new(Verb::Source, Iri::parse("urn:test:plan").unwrap());
     let out = block_on(kernel.issue(req, &Capability::root())).unwrap();
     assert!(String::from_utf8(out.bytes).unwrap().contains("<urn:s>"));
+}
+
+#[test]
+fn host_limits_distinct_blank_node_labels() {
+    let limits = JellyLimits::default().with_blank_node_bytes(4096);
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly_limits(limits)));
+    let encode = |text: &str| {
+        issue(
+            &kernel,
+            &[("content", text.as_bytes()), ("as", MEDIA.as_bytes())],
+        )
+    };
+    encode(&"_:a <urn:p> _:a .\n".repeat(100)).unwrap();
+    let distinct: String = (0..100)
+        .map(|i| format!("_:a{i} <urn:p> _:a .\n"))
+        .collect();
+    let error = encode(&distinct).unwrap_err().to_string();
+    for part in [
+        "content",
+        "4096",
+        "distinct blank node labels",
+        "Split",
+        "JellyLimits::blank_node_bytes",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn explicit_turtle_overrides_xml_sniffing_and_source_media() {
+    // <urn:s> can also be an XML element name.
+    let space = ikigai_rdf::space_with_jelly().bind(
+        Exact::new("urn:test:xml"),
+        Source {
+            media: "application/rdf+xml",
+            bytes: TTL.as_bytes().to_vec(),
+        },
+    );
+    let kernel = Kernel::new(Arc::new(space));
+    for input in [
+        ("content", TTL.as_bytes()),
+        ("src", "urn:test:xml".as_bytes()),
+    ] {
+        let output = issue(
+            &kernel,
+            &[
+                input,
+                ("from", b"text/turtle"),
+                ("as", b"application/n-quads"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(output.bytes, TTL.as_bytes());
+    }
+}
+
+fn route(
+    kernel: &Kernel,
+    endpoint: &str,
+    input: &[u8],
+    target: &str,
+) -> ikigai_core::Result<Representation> {
+    let req = Request::new(Verb::Source, Iri::parse(endpoint).unwrap())
+        .with_arg("content", ArgRef::Inline(input.to_vec()))
+        .with_arg("as", ArgRef::Inline(target.as_bytes().to_vec()));
+    block_on(kernel.issue(req, &Capability::root()))
+}
+
+#[test]
+fn host_limits_reach_every_jelly_route() {
+    let normal = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = route(&normal, "urn:rdf:jelly-graph", TTL.as_bytes(), MEDIA).unwrap();
+    let limits = JellyLimits::default().with_frame_bytes(1);
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly_limits(limits)));
+    for (endpoint, input, target) in [
+        ("urn:rdf:transrept", TTL.as_bytes(), MEDIA),
+        ("urn:rdf:jelly-graph", TTL.as_bytes(), MEDIA),
+        ("urn:rdf:jelly-dataset", NQ.as_bytes(), MEDIA),
+        ("urn:rdf:jelly-decoder", &binary.bytes[..], "text/turtle"),
+    ] {
+        let error = route(&kernel, endpoint, input, target)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("JellyLimits::frame_bytes"),
+            "{endpoint}: {error}"
+        );
+    }
+}
+
+#[test]
+fn decoder_writes_trig_for_a_named_graph() {
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = route(&kernel, "urn:rdf:jelly-dataset", NQ.as_bytes(), MEDIA).unwrap();
+    let text = route(
+        &kernel,
+        "urn:rdf:jelly-decoder",
+        &binary.bytes,
+        "application/trig",
+    )
+    .unwrap();
+    assert_eq!(text.repr_type.media_type, "application/trig");
+    assert!(text.bytes.contains(&b'{'));
+    let parsed = oxrdfio::RdfParser::from_format(oxrdfio::RdfFormat::TriG)
+        .for_slice(&text.bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].graph_name.to_string(), "<urn:g>");
+}
+
+#[test]
+fn cacheable_jelly_tracks_source_invalidation() {
+    use ikigai_core::{Expiry, FnEndpoint};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for body in [false, true] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let space = ikigai_rdf::space_with_jelly().bind(
+            Exact::new("urn:test:cell"),
+            FnEndpoint::new("cell", move |_: &Invocation<'_>| {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Representation::new(
+                    ReprType::new("text/turtle"),
+                    format!("<urn:s> <urn:p> <urn:o{n}> .").into_bytes(),
+                )
+                .cacheable()
+                .depends_on("urn:test:state"))
+            }),
+        );
+        let kernel = Kernel::new(Arc::new(space));
+        let read = || {
+            let req = request(&[("src", b"urn:test:cell"), ("as", MEDIA.as_bytes())]);
+            let answer = if body {
+                let answer = block_on(kernel.issue_body(req, &Capability::root())).unwrap();
+                assert_eq!(answer.expiry, Expiry::Never);
+                block_on(answer.collect(100_000)).unwrap()
+            } else {
+                block_on(kernel.issue(req, &Capability::root())).unwrap()
+            };
+            assert_eq!(answer.expiry, Expiry::Never);
+            decode_jelly(&answer.bytes, JellyLimits::default(), "content")
+                .unwrap()
+                .quads[0]
+                .object
+                .to_string()
+        };
+        assert_eq!(read(), "<urn:o0>");
+        assert_eq!(read(), "<urn:o0>");
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        kernel.cut("urn:test:state");
+        assert_eq!(read(), "<urn:o1>");
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[test]
+fn opt_in_refusals_name_the_next_step() {
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = route(&kernel, "urn:rdf:jelly-graph", TTL.as_bytes(), MEDIA).unwrap();
+    let error = route(&kernel, "urn:rdf:transrept", &binary.bytes, "text/turtle")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("from=application/x-jelly-rdf"), "{error}");
+    let error = route(&kernel, "urn:rdf:jelly-graph", NQ.as_bytes(), MEDIA)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("urn:rdf:jelly-dataset") && !error.contains("from="),
+        "{error}"
+    );
+    let error = route(&kernel, "urn:rdf:transrept", TTL.as_bytes(), "text/unknown")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("text/unknown") && error.contains(MEDIA),
+        "{error}"
+    );
+}
+
+#[test]
+fn opt_in_space_names_itself_and_describes_jelly() {
+    use ikigai_core::Space;
+    let space = ikigai_rdf::space_with_jelly();
+    assert_eq!(space.id().unwrap().as_str(), "urn:iki:space:rdf-jelly");
+    assert_ne!(space.id(), ikigai_rdf::space().id());
+    let kernel = Kernel::new(Arc::new(space));
+    let description = kernel.describe_pattern("urn:rdf:transrept").unwrap();
+    assert!(description.outputs.iter().any(|output| output == MEDIA));
+    for name in ["as", "from"] {
+        let input = description
+            .inputs
+            .iter()
+            .find(|input| input.name == name)
+            .unwrap();
+        assert!(input.summary.contains(MEDIA), "{}", input.summary);
+    }
 }

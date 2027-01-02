@@ -64,6 +64,8 @@ use std::collections::{HashMap, HashSet};
 pub struct BlankNodeLabels {
     map: HashMap<BlankNode, BlankNode>,
     issued: HashSet<String>,
+    #[cfg(all(feature = "jelly", feature = "transrept"))]
+    pub(crate) estimated_bytes: usize,
     next: usize,
 }
 
@@ -87,6 +89,15 @@ impl BlankNodeLabels {
     pub fn node(&mut self, node: &BlankNode) -> BlankNode {
         if let Some(label) = self.map.get(node) {
             return label.clone();
+        }
+        // Charge the two maps only on insertion, including labels in graph names and
+        // nested terms. The Jelly encoder uses one relabeler per document.
+        #[cfg(all(feature = "jelly", feature = "transrept"))]
+        {
+            self.estimated_bytes = self
+                .estimated_bytes
+                .saturating_add(512)
+                .saturating_add(node.as_str().len().saturating_mul(4));
         }
         let label = BlankNode::new_unchecked(format!("b{}", self.next));
         self.next += 1;

@@ -313,6 +313,9 @@ fn unsupported_options_are_refused_not_flattened() {
         change(&mut o);
         let e = err(decode_jelly(&options_frame(o), limits(), ARG));
         assert!(e.contains(name), "{name}: {e}");
+        if name == "MESSAGES" {
+            assert!(e.contains("JellyMessageDecoder"), "{e}");
+        }
     }
 }
 
@@ -1985,4 +1988,65 @@ fn message_events_are_bounded_even_for_empty_messages() {
         "{error}"
     );
     assert!(err(decoder.feed(&[])).contains("already refused"));
+}
+
+#[test]
+fn message_reader_checks_the_frame_before_prost() {
+    // A field numbered zero also fails prost decoding. Require the preflight diagnostic.
+    let mut decoder = super::JellyMessageDecoder::new(limits(), ARG);
+    let error = err(decoder.feed(&[1, 0]));
+    assert!(error.contains("protobuf field number is 0"), "{error}");
+}
+
+#[test]
+fn message_reader_requires_options_before_a_batch() {
+    let mut decoder = super::JellyMessageDecoder::new(limits(), ARG);
+    let error = err(decoder.feed(&batch_frame(RdfColumnBatch::default())));
+    assert!(error.contains("write the options first"), "{error}");
+}
+
+#[test]
+fn message_decoder_debug_omits_input() {
+    let mut decoder = super::JellyMessageDecoder::new(limits(), "private argument");
+    decoder.feed(&[10, 1, 2, 3]).unwrap();
+    assert_eq!(format!("{decoder:?}"), "JellyMessageDecoder { .. }");
+}
+
+#[cfg(feature = "transrept")]
+#[test]
+fn one_large_repeated_literal_yields_one_statement_per_piece() {
+    use super::body::{decode_body, TextTarget};
+    use futures::{executor::block_on, StreamExt};
+    use ikigai_core::Body;
+
+    // Keep CI small. The full stress case uses 120 rows and 500,000 characters.
+    let rows = 20;
+    let length = 16_384;
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: rows,
+        names: names(&["urn:s", "urn:p"]),
+        subjects: iris(&vec![1; rows as usize]),
+        predicates: iris(&vec![2; rows as usize]),
+        objects: Some(RdfColumn {
+            lex_values: vec!["\u{1}".repeat(length)],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    for target in [TextTarget::NQuads, TextTarget::Turtle, TextTarget::TriG] {
+        let mut output = decode_body(Body::from(bytes.clone()), target, limits()).into_stream();
+        let mut pieces = 0;
+        while let Some(piece) = block_on(output.next()) {
+            let size = piece.unwrap().len();
+            // Each control character expands to six ASCII bytes.
+            assert!(
+                (6 * length..6 * length + 64).contains(&size),
+                "{target:?}: {size}"
+            );
+            pieces += 1;
+        }
+        assert_eq!(pieces, rows);
+    }
 }

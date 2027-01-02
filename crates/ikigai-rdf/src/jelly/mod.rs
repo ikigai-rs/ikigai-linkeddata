@@ -161,6 +161,9 @@ pub struct JellyLimits {
     pub parsed_bytes: usize,
     /// The longest lexical form of a literal. Default [`MAX_LITERAL_BYTES`].
     pub literal_bytes: usize,
+    /// Estimated memory for distinct blank node labels in the text body encoder.
+    /// Defaults to [`crate::DEFAULT_MAX_PARSED_BYTES`].
+    pub blank_node_bytes: usize,
 }
 
 impl JellyLimits {
@@ -182,6 +185,13 @@ impl JellyLimits {
     #[must_use]
     pub fn with_parsed_bytes(mut self, bytes: usize) -> Self {
         self.parsed_bytes = bytes;
+        self
+    }
+
+    /// Limit the text body encoder's blank node label maps.
+    #[must_use]
+    pub fn with_blank_node_bytes(mut self, bytes: usize) -> Self {
+        self.blank_node_bytes = bytes;
         self
     }
 
@@ -214,6 +224,7 @@ impl Default for JellyLimits {
             nodes: DEFAULT_MAX_NODES,
             parsed_bytes: crate::DEFAULT_MAX_PARSED_BYTES,
             literal_bytes: MAX_LITERAL_BYTES,
+            blank_node_bytes: crate::DEFAULT_MAX_PARSED_BYTES,
         }
     }
 }

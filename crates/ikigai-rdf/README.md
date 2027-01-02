@@ -1,8 +1,8 @@
 # ikigai-rdf
 
 An RDF **transreption** module for the [ikigai-core](https://crates.io/crates/ikigai-core)
-resolution kernel. It binds a single resource — `urn:rdf:transrept` — that takes an RDF
-document and re-serializes it into another syntax chosen by content negotiation.
+resolution kernel. Its `urn:rdf:transrept` resource reads an RDF document and
+re-serializes it into another syntax chosen by content negotiation.
 
 Transreption is NetKernel's term for the lossless transformation between representations
 of the same resource. Pipe an RDF graph in (in any common syntax — the input is sniffed),
@@ -32,6 +32,33 @@ when transreption is enabled; it does not activate the full format graph.
 Cargo features are additive: another dependency enabling `transrept` restores that
 graph. See [the standalone wasm consumer](tests/wasm-consumer/README.md) for the
 regression check and before/after measurement.
+
+## Opt-in Jelly support
+
+**Do not enable Jelly in a production host before measuring an authorized representative
+layer feed.** The [Rust measurements](../../docs/design/jelly.md) cover synthetic observations
+and a DBpedia sample. Neither represents the layer feed.
+
+The `jelly` feature builds the bounded Jelly-RDF 1.2 codec. With `transrept`, it also provides
+`space_with_jelly()` (`urn:iki:space:rdf-jelly`). The ordinary `space()` keeps its existing
+formats. Use `space_with_jelly_limits(limits)` to choose host limits, including the estimated
+bytes for distinct blank node labels and the decoder's parsed bytes across all frames.
+Both default to 64 MiB. Split larger documents or raise the relevant limit.
+
+In the opt-in space, request `as=application/x-jelly-rdf` from `urn:rdf:transrept` to encode
+Turtle (the default) or specify `from=application/n-quads` or `from=application/trig` for a
+dataset. To decode binary `content`, add `from=application/x-jelly-rdf`. A typed `src` supplies
+its media type unless overridden by `from`. Automatic conversion uses three resources.
+
+| Resource | Conversion |
+| --- | --- |
+| `urn:rdf:jelly-graph` | Turtle or N-Triples to Jelly triples |
+| `urn:rdf:jelly-dataset` | N-Quads or TriG to Jelly quads, preserving named graphs |
+| `urn:rdf:jelly-decoder` | Jelly to Turtle, N-Quads or TriG. Choose a dataset format for named graphs. |
+
+Stable inputs stay replayable. Live bodies are single-use. Read through successful EOF and
+propagate transport errors even between complete frames. For Jelly `MESSAGES`, use
+`JellyMessageDecoder` to preserve message boundaries.
 
 ## Endpoint
 

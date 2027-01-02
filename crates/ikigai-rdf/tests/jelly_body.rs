@@ -355,9 +355,9 @@ fn input_without_a_complete_statement_is_bounded() {
 }
 
 #[test]
-fn repeated_blank_nodes_have_a_named_label_budget() {
-    let input = "_:a <urn:p> <urn:o> .\n".repeat(140_000);
-    let error = block_on(
+fn repeated_blank_nodes_only_use_one_label() {
+    let input = "_:a <urn:p> _:a .\n".repeat(70_000);
+    let bytes = block_on(
         encode_body(
             Body::from(input.into_bytes()),
             Physical::Triples,
@@ -365,13 +365,13 @@ fn repeated_blank_nodes_have_a_named_label_budget() {
         )
         .collect(64 << 20),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("blank node labels")
-            && error.contains("repeated occurrences")
-            && error.contains("Split"),
-        "{error}"
+    .unwrap();
+    assert_eq!(
+        ikigai_rdf::jelly::decode_jelly(&bytes, JellyLimits::default(), "content")
+            .unwrap()
+            .quads
+            .len(),
+        70_000
     );
 }
 
@@ -400,5 +400,148 @@ fn each_emitted_chunk_contains_one_complete_frame() {
             chunk.len(),
             "chunk must contain exactly one delimited frame"
         );
+    }
+}
+
+#[test]
+fn expanded_frame_is_delivered_in_bounded_text_pieces() {
+    let statement = format!("<urn:s> <urn:p> \"{}\" .\n", "\\u0001".repeat(4096));
+    let binary = block_on(
+        encode_body(
+            Body::from(statement.repeat(16).into_bytes()),
+            Physical::Triples,
+            JellyLimits::default(),
+        )
+        .collect(1 << 20),
+    )
+    .unwrap();
+    for (target, format) in [
+        (TextTarget::NQuads, oxrdfio::RdfFormat::NQuads),
+        (TextTarget::Turtle, oxrdfio::RdfFormat::Turtle),
+        (TextTarget::TriG, oxrdfio::RdfFormat::TriG),
+    ] {
+        let mut output =
+            decode_body(Body::from(binary.clone()), target, JellyLimits::default()).into_stream();
+        let mut count = 0;
+        while let Some(piece) = block_on(output.next()) {
+            let piece = piece.unwrap();
+            assert!(
+                piece.len() <= 65536 + statement.len() + 64,
+                "{target:?}: {} bytes",
+                piece.len()
+            );
+            count += oxrdfio::RdfParser::from_format(format)
+                .for_slice(&piece)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+                .len();
+        }
+        assert_eq!(count, 16);
+    }
+}
+
+#[test]
+fn encoding_propagates_a_late_input_error() {
+    let input = Body::once(stream::iter([
+        Ok(Bytes::from(TURTLE.repeat(1024))),
+        Err(Error::Endpoint("source disconnected".into())),
+    ]));
+    let mut output = encode_body(input, Physical::Triples, JellyLimits::default()).into_stream();
+    assert!(!block_on(output.next()).unwrap().unwrap().is_empty());
+    let error = block_on(output.try_collect::<Vec<_>>()).unwrap_err();
+    assert!(error.to_string().contains("source disconnected"));
+}
+
+#[test]
+fn a_replay_source_is_reopened_for_each_conversion() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    struct Stored(Arc<AtomicUsize>);
+    impl ikigai_core::Replay for Stored {
+        fn open(&self) -> ikigai_core::ByteStream {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(stream::iter([Ok(Bytes::from_static(TURTLE.as_bytes()))]))
+        }
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let input = Body::replay(Stored(opens.clone()));
+    let binary = encode_body(input, Physical::Triples, JellyLimits::default());
+    let Body::Replay(output) = decode_body(binary, TextTarget::NQuads, JellyLimits::default())
+    else {
+        panic!("the converted body must remain replayable");
+    };
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
+    for n in 1..=2 {
+        let text = block_on(Body::Once(output.open()).collect(100_000)).unwrap();
+        assert_eq!(&text[..], TURTLE.as_bytes());
+        assert_eq!(opens.load(Ordering::SeqCst), n);
+    }
+}
+
+#[test]
+fn completed_statements_reset_the_pending_input_budget() {
+    // Reuse one chunk so the test doesn't hold a 64 MiB document.
+    let chunk = Bytes::from(format!(
+        "{TURTLE}#{}\n",
+        "x".repeat(8192 - TURTLE.len() - 2)
+    ));
+    let chunks = ikigai_rdf::DEFAULT_MAX_PARSED_BYTES / chunk.len() + 1;
+    let input = Body::once(stream::repeat(Ok(chunk)).take(chunks));
+    let bytes =
+        block_on(encode_body(input, Physical::Triples, JellyLimits::default()).collect(1 << 20))
+            .unwrap();
+    assert_eq!(
+        ikigai_rdf::jelly::decode_jelly(&bytes, JellyLimits::default(), "content")
+            .unwrap()
+            .quads
+            .len(),
+        chunks * 2
+    );
+}
+
+#[test]
+fn graph_labels_are_rewritten_and_counted() {
+    let input = "<urn:s> <urn:p> <urn:o> _:original .\n";
+    let encode = |limits| {
+        block_on(
+            encode_body(
+                Body::from(input.as_bytes().to_vec()),
+                Physical::Quads,
+                limits,
+            )
+            .collect(100_000),
+        )
+    };
+    let bytes = encode(JellyLimits::default()).unwrap();
+    let decoded =
+        ikigai_rdf::jelly::decode_jelly(&bytes, JellyLimits::default(), "content").unwrap();
+    assert_eq!(decoded.quads[0].graph_name.to_string(), "_:b0");
+    let error = encode(JellyLimits::default().with_blank_node_bytes(0)).unwrap_err();
+    assert!(error.to_string().contains("JellyLimits::blank_node_bytes"));
+}
+
+#[cfg(feature = "rdf-12")]
+#[test]
+fn triple_term_labels_are_rewritten_and_counted() {
+    for triple in ["_:original <urn:p> <urn:o>", "<urn:s> <urn:p> _:original"] {
+        let input = format!("<urn:s> <urn:p> <<( {triple} )>> .\n");
+        let encode = |limits| {
+            block_on(
+                encode_body(
+                    Body::from(input.as_bytes().to_vec()),
+                    Physical::Triples,
+                    limits,
+                )
+                .collect(100_000),
+            )
+        };
+        let bytes = encode(JellyLimits::default()).unwrap();
+        let decoded =
+            ikigai_rdf::jelly::decode_jelly(&bytes, JellyLimits::default(), "content").unwrap();
+        assert!(decoded.quads[0].object.to_string().contains("_:b0"));
+        let error = encode(JellyLimits::default().with_blank_node_bytes(0)).unwrap_err();
+        assert!(error.to_string().contains("JellyLimits::blank_node_bytes"));
     }
 }
