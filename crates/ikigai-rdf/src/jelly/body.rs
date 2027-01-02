@@ -43,6 +43,10 @@ impl Replay for ConvertedReplay {
     fn open(&self) -> ByteStream {
         convert(self.input.open(), self.conversion.clone())
     }
+
+    fn resident_bytes(&self) -> Option<u64> {
+        self.input.resident_bytes()
+    }
 }
 
 fn body(input: Body, conversion: Conversion) -> Body {
@@ -61,6 +65,10 @@ impl Replay for BytesReplay {
     fn open(&self) -> ByteStream {
         let bytes = self.0.clone();
         Box::pin(futures_util::stream::once(async move { Ok(bytes) }))
+    }
+
+    fn resident_bytes(&self) -> Option<u64> {
+        Some(self.0.len() as u64)
     }
 }
 

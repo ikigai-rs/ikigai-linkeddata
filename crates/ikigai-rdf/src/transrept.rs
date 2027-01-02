@@ -450,7 +450,10 @@ impl Endpoint for JellyEncodeEndpoint {
     }
 
     fn name(&self) -> &str {
-        "rdf-jelly-encoder"
+        match self.physical {
+            crate::jelly::Physical::Triples => "rdf-jelly-graph",
+            crate::jelly::Physical::Quads => "rdf-jelly-dataset",
+        }
     }
 
     fn describe(&self) -> Description {
@@ -458,7 +461,7 @@ impl Endpoint for JellyEncodeEndpoint {
             crate::jelly::Physical::Triples => ["text/turtle", "application/n-triples"],
             crate::jelly::Physical::Quads => ["application/n-quads", "application/trig"],
         };
-        Description::new("rdf-jelly-encoder")
+        Description::new(self.name())
             .title("Jelly RDF encoding")
             .summary("Encode a Turtle-family RDF body as delimited Jelly-RDF.")
             .verb(Verb::Source)
