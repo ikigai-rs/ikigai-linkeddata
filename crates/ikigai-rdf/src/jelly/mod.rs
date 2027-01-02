@@ -9,7 +9,7 @@
 //! Refused, each with a message that says so: version tags 1 and 2 (Jelly-RDF 1.0 and 1.1, the
 //! row layout) and any tag other than 3; physical type `GRAPHS`; stream type `MESSAGES`;
 //! `generalized_statements`, `rdf_star` and `logical_type`. With `transrept`, hosts may opt in to
-//! [`crate::space_with_jelly`]; the default [`crate::space`] does not advertise Jelly.
+//! `ikigai_rdf::space_with_jelly`; the default `ikigai_rdf::space` does not advertise Jelly.
 //!
 //! # Bounds
 //!

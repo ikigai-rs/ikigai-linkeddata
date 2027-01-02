@@ -3,7 +3,7 @@
 use futures::executor::block_on;
 use ikigai_core::{
     ArgRef, Body, Capability, Description, Endpoint, Exact, Invocation, Iri, Kernel, ReprType,
-    Representation, Request, Resolution, Scope, Space, Verb,
+    Representation, Request, Verb,
 };
 use ikigai_rdf::jelly::{decode_jelly, JellyLimits, Physical};
 use std::sync::Arc;
@@ -25,18 +25,36 @@ fn issue(kernel: &Kernel, args: &[(&str, &[u8])]) -> ikigai_core::Result<Represe
 
 #[test]
 fn default_space_does_not_advertise_jelly_but_opt_in_does() {
-    for (space, expected) in [
-        (ikigai_rdf::space(), false),
-        (ikigai_rdf::space_with_jelly(), true),
+    let default = Kernel::new(Arc::new(ikigai_rdf::space()));
+    let enabled = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    assert!(default.select_transreptor("text/turtle", MEDIA).is_none());
+    for (source, endpoint, document, physical) in [
+        ("text/turtle", "urn:rdf:jelly-graph", TTL, Physical::Triples),
+        (
+            "application/n-quads",
+            "urn:rdf:jelly-dataset",
+            NQ,
+            Physical::Quads,
+        ),
     ] {
-        let Resolution::Hit(endpoint) = space.resolve(&request(&[]), &Scope::empty()) else {
-            panic!("transreptor")
-        };
-        let desc = endpoint.endpoint.describe();
-        let t = desc.transreption().unwrap();
-        assert!(!t.from.iter().any(|s| s == MEDIA));
-        assert_eq!(t.to.iter().any(|s| s == MEDIA), expected);
+        let plan = enabled.select_transreptor(source, MEDIA).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].endpoint, endpoint);
+        let req = Request::new(Verb::Source, Iri::parse(endpoint).unwrap())
+            .with_arg("content", ArgRef::Inline(document.as_bytes().to_vec()))
+            .with_arg("as", ArgRef::Inline(MEDIA.as_bytes().to_vec()));
+        let binary = block_on(enabled.issue(req, &Capability::root())).unwrap();
+        assert_eq!(
+            decode_jelly(&binary.bytes, JellyLimits::default(), "content")
+                .unwrap()
+                .physical,
+            Some(physical)
+        );
     }
+    assert!(enabled.select_transreptor(MEDIA, "text/turtle").is_none());
+    assert!(enabled
+        .select_transreptor("application/rdf+xml", "text/html")
+        .is_some());
 }
 
 #[test]

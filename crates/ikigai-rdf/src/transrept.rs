@@ -272,6 +272,20 @@ pub fn space_with_jelly_limits(limits: crate::jelly::JellyLimits) -> EndpointSpa
             Exact::new("urn:rdf:transrept"),
             JellyTransreptEndpoint { limits },
         )
+        .bind(
+            Exact::new("urn:rdf:jelly-graph"),
+            JellyEncodeEndpoint {
+                limits,
+                physical: crate::jelly::Physical::Triples,
+            },
+        )
+        .bind(
+            Exact::new("urn:rdf:jelly-dataset"),
+            JellyEncodeEndpoint {
+                limits,
+                physical: crate::jelly::Physical::Quads,
+            },
+        )
 }
 
 #[cfg(feature = "jelly")]
@@ -402,20 +416,69 @@ impl Endpoint for JellyTransreptEndpoint {
                     .optional(),
             )
             .output(JELLY_MEDIA)
-            .transreptor(
-                [
-                    "text/turtle",
-                    "application/n-triples",
-                    "application/n-quads",
-                    "application/trig",
-                ],
-                [
-                    "text/turtle",
-                    "application/n-quads",
-                    "application/trig",
-                    JELLY_MEDIA,
-                ],
+    }
+}
+
+// Core passes a transreptor only content and its target, not the input media type. Separate
+// encoder endpoints retain the graph/dataset choice in their selected endpoint, while the
+// ordinary transreptor keeps every preexisting route.
+#[cfg(feature = "jelly")]
+struct JellyEncodeEndpoint {
+    limits: crate::jelly::JellyLimits,
+    physical: crate::jelly::Physical,
+}
+
+#[cfg(feature = "jelly")]
+#[async_trait::async_trait]
+impl Endpoint for JellyEncodeEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        let answer = self.invoke_body(inv).await?;
+        let bytes = inv.collect(answer.bytes).await?;
+        Ok(Representation::new(answer.repr_type, bytes.to_vec()).cacheable())
+    }
+
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<Body>> {
+        let target = inv.optional_str("as")?.unwrap_or(JELLY_MEDIA);
+        if !media_base(target).eq_ignore_ascii_case(JELLY_MEDIA) {
+            return Err(Error::InvalidArgument {
+                name: "as".into(),
+                detail: "this encoder writes application/x-jelly-rdf; choose that target".into(),
+            });
+        }
+        let body = inv.content_body("content").await?;
+        let encoded = crate::jelly::body::encode_body(body, self.physical, self.limits);
+        Ok(Representation::from_body(ReprType::new(JELLY_MEDIA), encoded).cacheable())
+    }
+
+    fn name(&self) -> &str {
+        "rdf-jelly-encoder"
+    }
+
+    fn describe(&self) -> Description {
+        let from = match self.physical {
+            crate::jelly::Physical::Triples => ["text/turtle", "application/n-triples"],
+            crate::jelly::Physical::Quads => ["application/n-quads", "application/trig"],
+        };
+        Description::new("rdf-jelly-encoder")
+            .title("Jelly RDF encoding")
+            .summary("Encode a Turtle-family RDF body as delimited Jelly-RDF.")
+            .verb(Verb::Source)
+            .input(
+                ArgSpec::new("content")
+                    .summary("RDF document to encode")
+                    .class(XSD_STRING)
+                    .reads_body(),
             )
+            .input(
+                ArgSpec::new("as")
+                    .summary("application/x-jelly-rdf")
+                    .class(XSD_STRING)
+                    .default_value(JELLY_MEDIA),
+            )
+            .output(JELLY_MEDIA)
+            .transreptor(from, [JELLY_MEDIA])
+            .incremental()
+            .fails(FailureClass::OverBudget)
     }
 }
 
