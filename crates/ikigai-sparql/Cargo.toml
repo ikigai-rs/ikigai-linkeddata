@@ -12,7 +12,7 @@ categories = ["web-programming", "database"]
 
 [dependencies]
 # 0.5.20 adds failure_is_own_bound so the kernel can cache OverBudget for answer sizes.
-ikigai-core = "=0.5.20"
+ikigai-core = "0.5.20"
 ikigai-jsonld = { workspace = true }
 ikigai-vocab = { workspace = true }
 # The depth scans for `graph=` sources (ledger #1043): one copy of each, beside the doors that
