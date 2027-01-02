@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- ikigai-rdf: punctuate the error before the hint for Jelly content.
+
 ### Added
 
 - ikigai-rdf: opt-in Jelly byte-body adapters convert Turtle-family input to Jelly and Jelly to Turtle, TriG or N-Quads without collecting the entire input. They preserve replayable and one-shot body shapes, carry stream errors, and refuse named graphs for Turtle. The decoder yields text after 64 KiB at a statement boundary. The encoder bounds input without a completed statement and the estimated memory for distinct blank node labels to 64 MiB each by default. Hosts can set `JellyLimits::blank_node_bytes`. Jelly decoder totals still apply across the stream; raise `JellyLimits` when appropriate. Hosts opt in to the Jelly face with `space_with_jelly` (or choose limits with `space_with_jelly_limits`); the default space does not advertise it. Jelly in `content` requires `from=application/x-jelly-rdf`, while `src` supplies the media type. Rust codec measurements and their limitations are recorded in `docs/design/jelly.md`.

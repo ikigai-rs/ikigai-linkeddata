@@ -263,6 +263,7 @@ pub fn space_with_jelly() -> EndpointSpace {
 
 /// The opt-in Jelly face with host-selected decoder and encoder limits. The default decoder
 /// counts statements across the complete stream and refuses after 64 MiB of parsed data.
+/// The host names the space with `.named(…)`.
 #[cfg(feature = "jelly")]
 pub fn space_with_jelly_limits(limits: crate::jelly::JellyLimits) -> EndpointSpace {
     EndpointSpace::new()
@@ -307,6 +308,9 @@ fn jelly_hint(mut error: Error) -> Error {
         Error::Endpoint(detail) if detail.contains("RDF parse error") => detail,
         _ => return error,
     };
+    if !detail.ends_with(['.', '!', '?']) {
+        detail.push('.');
+    }
     detail.push_str(" If content is Jelly, add from=application/x-jelly-rdf.");
     error
 }
