@@ -1,0 +1,9 @@
+{
+  "name": "ikigai-jelly-interop",
+  "private": true,
+  "description": "The rdfjs-jelly side of ikigai-rdf's Jelly round trips (ledger #5056). Pinned; installed with scripts off.",
+  "type": "module",
+  "dependencies": {
+    "rdfjs-jelly": "0.3.0"
+  }
+}

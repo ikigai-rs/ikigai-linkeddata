@@ -14,6 +14,7 @@ homepage.workspace = true
 description = "RDF transreption module for ikigai — urn:rdf:* content-negotiates an RDF graph between syntaxes (Turtle, N-Triples, RDF/XML, JSON-LD, …) or renders it as an HTML table. Pure Oxigraph parsers; runs natively and in the browser (WASM)."
 keywords = ["ikigai", "roc", "rdf", "transreption", "oxigraph"]
 categories = ["web-programming", "parser-implementations"]
+exclude = ["tools", "tests/jelly-vectors"]
 
 [dependencies]
 async-trait = "0.1"
@@ -32,6 +33,9 @@ oxttl = "0.2"
 spargebra = { version = "0.4.7", optional = true, features = ["sep-0006", "sparql-12"] }
 # The streamed body of `urn:rdf:transrept` (ledger #2278); core already depends on it.
 futures-util = { version = "0.3", default-features = false, optional = true }
+# The Jelly-RDF 1.2 codec (`src/jelly`, ledger #5055). Only the derive: the generated code is
+# committed, so building needs no protoc, no build script and no network.
+prost = { version = "0.14", optional = true, default-features = false, features = ["derive", "std"] }
 
 [features]
 # Preserve the full endpoint API by default. Scan-only/Turtle consumers opt out.
@@ -52,12 +56,19 @@ rdfxml = ["dep:quick-xml"]
 # does not compile spargebra unless oxigraph's `rdf-12` is on too.
 rdf-12 = ["oxrdf/rdf-12", "oxttl/rdf-12", "oxrdfio?/rdf-12"]
 
+# Jelly-RDF 1.2 (ledger #5055): a bounded prost codec for flat TRIPLES and QUADS streams, both
+# directions, as a library API. Off by default; no face or media type uses it yet.
+jelly = ["dep:prost"]
+
 # oxrdf/oxrdfio depend on getrandom; on wasm its JS backend must be enabled (paired
 # with the `getrandom_backend` cfg in .cargo/config.toml). Not used directly.
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
+# The Jelly tests build frames by hand (`src/jelly/tests.rs`); the same prost line as the feature.
+prost = "0.14"
+oxttl = { version = "0.2", features = ["rdf-12"] }
 # The full crate, for the test that compacts a conversion's result.
 ikigai-jsonld = { workspace = true, features = ["processor"] }
 futures = "0.3"
@@ -72,3 +83,9 @@ ikigai-sniff = { path = "../ikigai-sniff" }
 # The module recipe walks every bound endpoint, including BODIES and BODY-INPUTS.
 # 0.16.0 is the first conformance release on ikigai-core 0.5.
 ikigai-conformance = "0.16.0"
+
+# The Rust side of the Jelly differential round trips against pyjelly and rdfjs-jelly (ledger
+# #5056): run by `tools/jelly-interop/run.sh`, never built without both features.
+[[example]]
+name = "jelly_interop"
+required-features = ["jelly", "rdf-12"]

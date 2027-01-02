@@ -1,0 +1,11 @@
+ikigai-linkeddata
+Copyright Brian Sletten and contributors. Licensed MIT OR Apache-2.0.
+
+This repository includes third-party material:
+
+- crates/ikigai-rdf/jelly-proto/rdf.proto, and the code generated from it in
+  crates/ikigai-rdf/src/jelly/proto.rs: the Jelly protobuf schema, from
+  https://github.com/Jelly-RDF/jelly-protobuf at commit
+  9cf75ffba64d8e7001d0a4e962e83f38942a55eb. Copyright the Jelly-RDF authors.
+  Licensed under the Apache License, Version 2.0; the license text is at
+  crates/ikigai-rdf/jelly-proto/LICENSE.

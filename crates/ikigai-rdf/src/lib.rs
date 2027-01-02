@@ -29,13 +29,18 @@
 //! `check_rdfxml_nesting` and quick-xml independently of transreption. The optional
 //! `sparql-algebra` feature classifies parsed queries without an evaluator.
 
-#![forbid(unsafe_code)]
+// The library has no unsafe code. Its unit tests have one block: the counting allocator of the
+// Jelly tests (`jelly::tests::peaks`), which measures what a decoder holds.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 
 #[cfg(feature = "sparql-algebra")]
 pub mod algebra;
 mod canonical;
 mod depth;
 mod held;
+#[cfg(feature = "jelly")]
+pub mod jelly;
 mod json_held;
 mod json_scan;
 mod rdfc;

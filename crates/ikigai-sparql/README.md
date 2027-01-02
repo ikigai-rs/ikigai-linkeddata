@@ -42,6 +42,7 @@ distinct, discoverable IRIs. Each accepts the same arguments:
 | --- | --- |
 | `query` | the SPARQL query |
 | `graph` | one or more graph source IRIs, comma- or space-separated; each resolved **through the kernel** and loaded as a named graph |
+| `dataset` | optional: `listed` loads only `graph` sources; `default` (or omission) also loads the bundled vocabulary |
 | `as` | result representation (see below) |
 | `bindings` | optional: values for variables in the query, as JSON, bound into the **parsed** query so a value is a term and never syntax (see [Getting a value in](#getting-a-value-in-bindings)) |
 | `budget` | optional: milliseconds; can only **lower** the space's time budget (see [Time budget](#time-budget)) |
@@ -50,6 +51,14 @@ distinct, discoverable IRIs. Each accepts the same arguments:
 
 `budget`, `max_rows` and `max_bytes` are read only as inline values: one given by reference is
 refused, never ignored (see [Bounds come inline](#bounds-come-inline-or-not-at-all)).
+
+Use the default for schema queries that join source data with the bundled ikigai vocabulary.
+Use `dataset=listed` for a mapping or other query that must see only its caller's sources,
+for example `urn:sparql:construct graph=urn:my:document dataset=listed query="CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }"`.
+With `listed`, an omitted or empty `graph` gives an empty dataset. Each listed source may
+itself contain named graphs (for example TriG); those graphs are included. `FROM` and
+`FROM NAMED` still select from the loaded dataset and never fetch graphs. This argument is
+available on per-query spaces only; shared-store spaces own their dataset.
 
 ### `as` representations
 
@@ -432,7 +441,7 @@ abort in a child process on a 2 MiB thread.
 Through 0.1.11 nothing bounded how long a query ran, and oxigraph is slow well before it is
 deep. Measured with oxigraph 0.5.11 in a release build: a 1,000-step property path (3 KB)
 took 19 s of a core, 200 triple patterns 7 s, a 5,000-step path more than ten minutes, and a
-50-byte cross product of the always-loaded vocabulary (`SELECT * { ?a ?b ?c . ?d ?e ?f . ?g
+50-byte cross product of the default vocabulary (`SELECT * { ?a ?b ?c . ?d ?e ?f . ?g
 ?h ?i }`) runs until it is killed. Through an anonymous `urn:sparql:select` door, one request
 could pin a core for as long as it liked.
 
@@ -585,7 +594,7 @@ small budget only when the caller sent none saw one present and stamped nothing.
 Passes [`ikigai-conformance`](https://crates.io/crates/ikigai-conformance)
 (`tests/conformance.rs`), once per space: every input typed; CONSTRUCT and DESCRIBE
 declare their six RDF faces (and SELECT/ASK their four result formats) so each face is
-resolved, parsed and read for blank nodes and undefined terms — over the always-loaded
+resolved, parsed and read for blank nodes and undefined terms — over the default
 vocabulary, which is therefore checked on every walk; `space()`'s forms held to their
 `.cacheable()` marking as pure functions of query and vocabulary; `urn:sparql:update`
 refused without its capability and proven to read piped `content` by the write landing.

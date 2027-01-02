@@ -151,6 +151,24 @@ impl ParsedBytes {
         self.add(self.triple(triple.into()))
     }
 
+    /// Count `bytes` more, before they are reserved.
+    #[cfg(feature = "jelly")]
+    pub(crate) fn add_bytes(&mut self, bytes: usize) -> Result<()> {
+        self.add(bytes)
+    }
+
+    /// Stop counting `bytes` that are no longer held.
+    #[cfg(feature = "jelly")]
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_sub(bytes);
+    }
+
+    /// The maximum.
+    #[cfg(feature = "jelly")]
+    pub(crate) fn max(&self) -> usize {
+        self.max
+    }
+
     fn add(&mut self, bytes: usize) -> Result<()> {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.max {
