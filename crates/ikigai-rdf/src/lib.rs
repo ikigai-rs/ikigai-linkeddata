@@ -68,6 +68,8 @@ mod xml_held;
 pub use serialize::serialize_turtle;
 #[cfg(feature = "transrept")]
 pub use transrept::{space, SPACE_ID};
+#[cfg(all(feature = "transrept", feature = "jelly"))]
+pub use transrept::{space_with_jelly, space_with_jelly_limits};
 
 use oxrdf::{NamedOrBlankNode, Term};
 

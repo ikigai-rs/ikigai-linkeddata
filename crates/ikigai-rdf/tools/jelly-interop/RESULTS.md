@@ -94,6 +94,6 @@ Written by `run.sh` (ledger #5056); do not edit by hand. `README.md` says how to
 | Writer | Form | Outcome | Detail |
 |---|---|---|---|
 | pyjelly | v2 | refused by ikigai-rdf | unsupported: this Jelly stream uses the row layout of Jelly-RDF 1.0 and 1.1 (version tags 1 and 2). Only version tag 3 (Jelly-RDF 1.2, the column layout) is supported: convert the stream with a Jelly 1.2 writer |
-| pyjelly | messages | refused by ikigai-rdf | unsupported: this Jelly stream is a MESSAGES stream. Only FLAT streams are supported yet: RDF message boundaries need a message-aware reader, which is not built |
+| pyjelly | messages | refused by ikigai-rdf | unsupported: this Jelly stream is a MESSAGES stream. Use JellyMessageDecoder to preserve RDF message boundaries |
 | rdfjs | v2 | refused by ikigai-rdf | unsupported: this Jelly stream uses the row layout of Jelly-RDF 1.0 and 1.1 (version tags 1 and 2). Only version tag 3 (Jelly-RDF 1.2, the column layout) is supported: convert the stream with a Jelly 1.2 writer |
-| rdfjs | messages | refused by ikigai-rdf | unsupported: this Jelly stream is a MESSAGES stream. Only FLAT streams are supported yet: RDF message boundaries need a message-aware reader, which is not built |
+| rdfjs | messages | refused by ikigai-rdf | unsupported: this Jelly stream is a MESSAGES stream. Use JellyMessageDecoder to preserve RDF message boundaries |

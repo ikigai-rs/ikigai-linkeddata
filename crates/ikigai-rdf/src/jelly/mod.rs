@@ -3,13 +3,15 @@
 //!
 //! Supported: delimited streams of physical type `TRIPLES` (a graph) and `QUADS` (a dataset),
 //! stream type `FLAT`, in both directions ([`JellyDecoder`], [`decode_jelly`], [`JellyEncoder`],
-//! [`encode_jelly`]). RDF 1.2 triple terms and directional language strings are preserved when
-//! this crate's `rdf-12` feature is on, and refused otherwise, never rewritten.
+//! [`encode_jelly`]). [`JellyMessageDecoder`] reads `MESSAGES` with explicit boundaries. RDF 1.2
+//! triple terms and directional language strings are preserved when this crate's `rdf-12`
+//! feature is on, and refused otherwise, never rewritten.
 //!
 //! Refused, each with a message that says so: version tags 1 and 2 (Jelly-RDF 1.0 and 1.1, the
-//! row layout) and any tag other than 3; physical type `GRAPHS`; stream type `MESSAGES`;
-//! `generalized_statements`, `rdf_star` and `logical_type`. No media type is registered and no
-//! face serves this yet: this is a library API.
+//! row layout) and any tag other than 3; physical type `GRAPHS`; stream type `MESSAGES` in
+//! the flat decoder and text face;
+//! `generalized_statements`, `rdf_star` and `logical_type`. With `transrept`, hosts may opt in to
+//! `ikigai_rdf::space_with_jelly`; the default `ikigai_rdf::space` does not advertise Jelly.
 //!
 //! # Bounds
 //!
@@ -68,6 +70,9 @@
 //! The dictionaries, terms and columns are in one private module, `terms`, which the Jelly-SPARQL
 //! and Jelly-Patch codecs of this crate are to reuse rather than copy: see that module.
 
+#[cfg(feature = "transrept")]
+pub mod body;
+mod messages;
 /// The Jelly-RDF schema as prost generated it, unedited (see `jelly-proto/SOURCE.md`). Private:
 /// no prost type is part of this crate's interface.
 #[allow(
@@ -83,6 +88,7 @@ mod terms;
 mod tests;
 mod wire;
 
+pub use messages::{JellyMessageDecoder, MessageEvent};
 pub use rdf::{
     decode_jelly, encode_jelly, JellyDataset, JellyDecoder, JellyEncoder, Physical, Position,
 };
@@ -155,6 +161,9 @@ pub struct JellyLimits {
     pub parsed_bytes: usize,
     /// The longest lexical form of a literal. Default [`MAX_LITERAL_BYTES`].
     pub literal_bytes: usize,
+    /// Estimated memory for distinct blank node labels in the text body encoder.
+    /// Defaults to [`crate::DEFAULT_MAX_PARSED_BYTES`].
+    pub blank_node_bytes: usize,
 }
 
 impl JellyLimits {
@@ -176,6 +185,13 @@ impl JellyLimits {
     #[must_use]
     pub fn with_parsed_bytes(mut self, bytes: usize) -> Self {
         self.parsed_bytes = bytes;
+        self
+    }
+
+    /// Limit the text body encoder's blank node label maps.
+    #[must_use]
+    pub fn with_blank_node_bytes(mut self, bytes: usize) -> Self {
+        self.blank_node_bytes = bytes;
         self
     }
 
@@ -208,6 +224,7 @@ impl Default for JellyLimits {
             nodes: DEFAULT_MAX_NODES,
             parsed_bytes: crate::DEFAULT_MAX_PARSED_BYTES,
             literal_bytes: MAX_LITERAL_BYTES,
+            blank_node_bytes: crate::DEFAULT_MAX_PARSED_BYTES,
         }
     }
 }

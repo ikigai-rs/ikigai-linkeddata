@@ -232,7 +232,7 @@
    "writer": "pyjelly"
   },
   {
-   "detail": "unsupported: this Jelly stream is a MESSAGES stream. Only FLAT streams are supported yet: RDF message boundaries need a message-aware reader, which is not built",
+   "detail": "unsupported: this Jelly stream is a MESSAGES stream. Use JellyMessageDecoder to preserve RDF message boundaries",
    "form": "messages",
    "outcome": "refused by ikigai-rdf",
    "writer": "pyjelly"
@@ -244,7 +244,7 @@
    "writer": "rdfjs"
   },
   {
-   "detail": "unsupported: this Jelly stream is a MESSAGES stream. Only FLAT streams are supported yet: RDF message boundaries need a message-aware reader, which is not built",
+   "detail": "unsupported: this Jelly stream is a MESSAGES stream. Use JellyMessageDecoder to preserve RDF message boundaries",
    "form": "messages",
    "outcome": "refused by ikigai-rdf",
    "writer": "rdfjs"

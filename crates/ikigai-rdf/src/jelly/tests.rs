@@ -313,6 +313,9 @@ fn unsupported_options_are_refused_not_flattened() {
         change(&mut o);
         let e = err(decode_jelly(&options_frame(o), limits(), ARG));
         assert!(e.contains(name), "{name}: {e}");
+        if name == "MESSAGES" {
+            assert!(e.contains("JellyMessageDecoder"), "{e}");
+        }
     }
 }
 
@@ -1824,4 +1827,226 @@ fn the_writer_does_not_count_the_totals_a_reader_does() {
     )
     .unwrap();
     assert_eq!(read.quads[0].object.to_string(), "\"a\"@en");
+}
+
+#[test]
+fn message_vectors_keep_their_boundaries() {
+    use super::{JellyMessageDecoder, MessageEvent};
+    let Some(vectors) = vectors() else { return };
+    let root = vectors.join("v1_2/from_jelly/messages");
+    let mut cases: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    cases.sort();
+    for case in cases {
+        let name = case.file_name().unwrap().to_string_lossy();
+        let bytes = std::fs::read(case.join("in.jelly")).unwrap();
+        let mut decoder = JellyMessageDecoder::new(limits(), ARG);
+        let mut actual = Vec::new();
+        let mut current = Vec::new();
+        let mut error = None;
+        for chunk in bytes.chunks(11) {
+            match decoder.feed(chunk) {
+                Ok(events) => {
+                    for event in events {
+                        match event {
+                            MessageEvent::Statement(q) => current.push(q),
+                            MessageEvent::End => {
+                                actual.push(canonical(std::mem::take(&mut current)))
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if error.is_none() {
+            match decoder.finish() {
+                Ok(events) => {
+                    for event in events {
+                        match event {
+                            MessageEvent::Statement(q) => current.push(q),
+                            MessageEvent::End => {
+                                actual.push(canonical(std::mem::take(&mut current)))
+                            }
+                        }
+                    }
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        if name.starts_with("neg_") {
+            assert!(error.is_some(), "{name} accepted");
+            continue;
+        }
+        assert!(error.is_none(), "{name}: {error:?}");
+        let mut paths: Vec<_> = std::fs::read_dir(&case)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("nt" | "nq")))
+            .collect();
+        paths.sort();
+        let expected: Vec<_> = paths
+            .iter()
+            .map(|p| {
+                canonical(
+                    oxttl::NQuadsParser::new()
+                        .for_slice(&std::fs::read(p).unwrap())
+                        .map(Result::unwrap)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual.iter().map(Dataset::len).collect::<Vec<_>>(),
+            expected.iter().map(Dataset::len).collect::<Vec<_>>(),
+            "{name} lengths"
+        );
+        assert_eq!(actual, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_message_spans_frames_and_nonempty_eof_ends_the_next() {
+    use super::{JellyMessageDecoder, MessageEvent};
+    let mut opts = options(1);
+    opts.stream_type = 1;
+    let first = options_frame(opts);
+    let batch = |with_names: bool, lengths: Vec<u32>| {
+        batch_frame(RdfColumnBatch {
+            row_count: 1,
+            names: if with_names {
+                names(&["urn:s", "urn:p", "urn:o"])
+            } else {
+                vec![]
+            },
+            subjects: iris(&[1]),
+            predicates: iris(&[2]),
+            objects: iris(&[3]),
+            message_lengths: lengths,
+            ..Default::default()
+        })
+    };
+    let second = batch(true, vec![]);
+    let third = batch(false, vec![1]);
+    let fourth = batch(false, vec![]);
+    let mut decoder = JellyMessageDecoder::new(limits(), ARG);
+    assert!(decoder.feed(&first).unwrap().is_empty());
+    assert!(matches!(
+        &decoder.feed(&second).unwrap()[..],
+        [MessageEvent::Statement(_)]
+    ));
+    assert!(matches!(
+        &decoder.feed(&third).unwrap()[..],
+        [MessageEvent::Statement(_), MessageEvent::End]
+    ));
+    assert!(matches!(
+        &decoder.feed(&fourth).unwrap()[..],
+        [MessageEvent::Statement(_)]
+    ));
+    assert_eq!(decoder.finish().unwrap(), vec![MessageEvent::End]);
+
+    let bytes = [first, second, third, fourth].concat();
+    let mut position = super::wire::FrameReader::default();
+    for cut in 0..bytes.len() {
+        if cut > 0 {
+            position
+                .feed(&bytes[cut - 1..cut], MAX_FRAME_BYTES, ARG, |_| Ok(()))
+                .unwrap();
+        }
+        let mut d = JellyMessageDecoder::new(limits(), ARG);
+        d.feed(&bytes[..cut]).unwrap();
+        if position.at_boundary() {
+            assert!(d.finish().is_ok(), "cut {cut}");
+        } else {
+            assert!(err(d.finish()).contains("cut off"), "cut {cut}");
+        }
+    }
+}
+
+#[test]
+fn message_events_are_bounded_even_for_empty_messages() {
+    use super::{JellyMessageDecoder, MessageEvent};
+    let mut opts = options(1);
+    opts.stream_type = 1;
+    let mut bytes = options_frame(opts);
+    bytes.extend(batch_frame(RdfColumnBatch {
+        message_lengths: vec![0; 1000],
+        ..Default::default()
+    }));
+    let limits = limits().with_parsed_bytes(std::mem::size_of::<MessageEvent>() * 10);
+    let mut decoder = JellyMessageDecoder::new(limits, ARG);
+    let error = err(decoder.feed(&bytes));
+    assert!(
+        error.contains("message events") && error.contains("JellyLimits::parsed_bytes"),
+        "{error}"
+    );
+    assert!(err(decoder.feed(&[])).contains("already refused"));
+}
+
+#[test]
+fn message_reader_checks_the_frame_before_prost() {
+    // A field numbered zero also fails prost decoding. Require the preflight diagnostic.
+    let mut decoder = super::JellyMessageDecoder::new(limits(), ARG);
+    let error = err(decoder.feed(&[1, 0]));
+    assert!(error.contains("protobuf field number is 0"), "{error}");
+}
+
+#[test]
+fn message_reader_requires_options_before_a_batch() {
+    let mut decoder = super::JellyMessageDecoder::new(limits(), ARG);
+    let error = err(decoder.feed(&batch_frame(RdfColumnBatch::default())));
+    assert!(error.contains("write the options first"), "{error}");
+}
+
+#[test]
+fn message_decoder_debug_omits_input() {
+    let mut decoder = super::JellyMessageDecoder::new(limits(), "private argument");
+    decoder.feed(&[10, 1, 2, 3]).unwrap();
+    assert_eq!(format!("{decoder:?}"), "JellyMessageDecoder { .. }");
+}
+
+#[cfg(feature = "transrept")]
+#[test]
+fn one_large_repeated_literal_yields_one_statement_per_piece() {
+    use super::body::{decode_body, TextTarget};
+    use futures::{executor::block_on, StreamExt};
+    use ikigai_core::Body;
+
+    // Keep CI small. The full stress case uses 120 rows and 500,000 characters.
+    let rows = 20;
+    let length = 16_384;
+    let mut bytes = options_frame(options(1));
+    bytes.extend(batch_frame(RdfColumnBatch {
+        row_count: rows,
+        names: names(&["urn:s", "urn:p"]),
+        subjects: iris(&vec![1; rows as usize]),
+        predicates: iris(&vec![2; rows as usize]),
+        objects: Some(RdfColumn {
+            lex_values: vec!["\u{1}".repeat(length)],
+            layouts: vec![15, rows - 2 - 15],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    for target in [TextTarget::NQuads, TextTarget::Turtle, TextTarget::TriG] {
+        let mut output = decode_body(Body::from(bytes.clone()), target, limits()).into_stream();
+        let mut pieces = 0;
+        while let Some(piece) = block_on(output.next()) {
+            let size = piece.unwrap().len();
+            // Each control character expands to six ASCII bytes.
+            assert!(
+                (6 * length..6 * length + 64).contains(&size),
+                "{target:?}: {size}"
+            );
+            pieces += 1;
+        }
+        assert_eq!(pieces, rows);
+    }
 }
