@@ -434,8 +434,8 @@ pub enum Measure {
     Bytes,
 }
 
-/// The former failure-cache expiry, retained for compatibility. Core does not cache
-/// `OverBudget` failures.
+/// Maximum lifetime of a per-query dataset's size refusal. A source cut, an earlier
+/// source expiry or the kernel's failure ceiling can shorten it.
 pub const TOO_LARGE_EXPIRY: Duration = Duration::from_secs(300);
 
 /// The sentence every [`too_large`] refusal carries, and [`is_too_large`] recognizes.
@@ -447,11 +447,18 @@ pub fn is_too_large(error: &Error) -> bool {
     matches!(error, Error::OverBudget { detail } if detail.contains(NOT_TRUNCATED))
 }
 
-/// Kept for compatibility. Core does not cache `OverBudget` failures, even with an expiry.
-pub fn expire_too_large<T>(_inv: &Invocation<'_>, _outcome: &Result<T>) {}
+/// Allow the kernel to cache a [size refusal](too_large) over a per-query dataset.
+/// Only pass an answer bounded by endpoint configuration or request arguments.
+/// Never use this for a shared store, a caller's remaining memory or a deadline.
+pub fn expire_too_large<T>(inv: &Invocation<'_>, outcome: &Result<T>) {
+    if matches!(outcome, Err(error) if is_too_large(error)) {
+        inv.failure_expires_in(TOO_LARGE_EXPIRY);
+        inv.failure_is_own_bound();
+    }
+}
 
 /// The refusal for an answer over its [`AnswerBound`]: [`Error::OverBudget`],
-/// naming the bound, its value and the cure. Core does not cache this failure class.
+/// naming the bound, its value and the cure. See [`expire_too_large`] for caching.
 ///
 /// ```
 /// use ikigai_sparql::budget::{too_large, Measure};
@@ -871,19 +878,22 @@ mod tests {
 
     #[test]
     fn answer_refusals_preserve_consumer_clauses() {
-        for (measure, unit) in [
-            (Measure::Rows, "rows"),
-            (Measure::Triples, "triples"),
-            (Measure::Bytes, "bytes"),
+        for (measure, unit, arg) in [
+            (Measure::Rows, "rows", "max_rows"),
+            (Measure::Triples, "triples", "max_rows"),
+            (Measure::Bytes, "bytes", "max_bytes"),
         ] {
             let error = too_large(measure, 5);
-            let expected = format!(
-                "Add LIMIT, narrow the query, or ask the host for more: the answer exceeds 5 {unit}."
-            );
-            assert!(
-                matches!(&error, Error::OverBudget { detail }
-                if detail == &format!("{expected} {NOT_TRUNCATED} A request's `{}=` can only lower this bound", if unit == "bytes" { "max_bytes" } else { "max_rows" })),
-                "{error}"
+            assert!(is_too_large(&error));
+            let Error::OverBudget { detail } = error else {
+                panic!("expected an answer bound refusal, got {error:?}");
+            };
+            assert_eq!(
+                detail,
+                format!(
+                    "Add LIMIT, narrow the query, or ask the host for more: the answer exceeds 5 {unit}. \
+                     It was refused, not truncated: no part of it was sent. A request's `{arg}=` can only lower this bound"
+                )
             );
         }
     }

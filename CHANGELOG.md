@@ -9,7 +9,7 @@
 
 ### Changed
 
-- SPARQL answers past the row, triple or byte bound now return `Error::OverBudget` with the bound in its detail. The refusal sentences are unchanged; the display prefix changes from ``invalid argument `query`:`` to `over budget:`. Core does not cache this error class, so repeated oversized answers are evaluated again. Syntax errors, denials, invalid bounds, timeouts and other refusals retain their existing types.
+- SPARQL answers past the row, triple or byte bound now return `Error::OverBudget` with the bound in its detail. The refusal sentences are unchanged; the display prefix changes from ``invalid argument `query`:`` to `over budget:`. The HTTP status changes from 400 to 422. Per-query datasets still cache these refusals for up to five minutes or until a source changes. Syntax errors, denials, invalid bounds, timeouts and other refusals retain their existing types.
 
 ## ikigai-sparql 0.7.4
 

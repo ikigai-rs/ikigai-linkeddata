@@ -555,9 +555,14 @@ more pages with `LIMIT` and `OFFSET`.
 ### A refusal by size is typed
 
 A passed row, triple or byte bound returns `Error::OverBudget`, with its value and unit in
-its detail. Core does not cache this failure class, so repeated oversized queries are evaluated
-again. This also applies to shared stores. A syntax error or capability denial has a different
-error type.
+its detail. The HTTP status changes from 400 to 422. Syntax errors and capability denials
+keep their own error types.
+
+Over a per-query dataset a kernel with a clock can serve the refusal for up to five minutes
+(`budget::TOO_LARGE_EXPIRY`). A cut of any `graph=` source drops it. The kernel also
+applies its failure ceiling and the sources' own expiries. Shared stores remain uncached
+because raw writes cut no thread. Timeouts and exhaustion of a caller's memory budget
+are specific to one run and are never cached here.
 
 ### How a host raises it
 

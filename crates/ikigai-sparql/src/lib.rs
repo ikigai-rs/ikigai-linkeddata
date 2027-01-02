@@ -743,6 +743,9 @@ impl Endpoint for SparqlEndpoint {
             answer,
             Some(&labels),
         );
+        // Only this dataset tracks source cuts. Its answer bounds come from the space
+        // and request. Source failures return earlier. Timeouts have a separate error type.
+        budget::expire_too_large(inv, &answered);
         let (media, bytes) = answered?;
         Ok(Representation::new(utf8_repr(&media), bytes).cacheable())
     }
@@ -3222,11 +3225,11 @@ mod tests {
         }
     }
 
-    /// Core does not cache `OverBudget` failures, even for per-query datasets.
+    /// Size refusals over a per-query dataset expire after five minutes or a source cut.
     mod failure_expiry {
         use super::super::*;
         use futures::executor::block_on;
-        use ikigai_core::{Capability, Clock, Kernel, Time};
+        use ikigai_core::{Capability, Clock, IssueContext, Kernel, Time};
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
         /// Counts the invocations of the endpoint it wraps, so a cache hit is observable.
@@ -3252,8 +3255,9 @@ mod tests {
 
         #[async_trait]
         impl Endpoint for River {
-            async fn invoke(&self, _inv: &Invocation<'_>) -> Result<Representation> {
+            async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
                 let ttl = "<urn:a> <urn:p> 1 . <urn:b> <urn:p> 2 . <urn:c> <urn:p> 3 .";
+                let _held = inv.memory_budget().unwrap().reserve(ttl.len() as u64)?;
                 Ok(
                     Representation::new(ReprType::new("text/turtle"), ttl.as_bytes().to_vec())
                         .cacheable(),
@@ -3300,12 +3304,15 @@ mod tests {
             Kernel::new(Arc::new(space)).with_clock(Arc::clone(clock) as Arc<dyn Clock>)
         }
 
-        fn select(kernel: &Kernel, args: &[(&str, &str)]) -> Result<Representation> {
-            let request = args.iter().fold(
+        fn request(args: &[(&str, &str)]) -> Request {
+            args.iter().fold(
                 Request::new(Verb::Source, Iri::parse("urn:sparql:select").unwrap()),
                 |req, (name, value)| req.with_arg(*name, ArgRef::Inline(value.as_bytes().to_vec())),
-            );
-            block_on(kernel.issue(request, &Capability::root()))
+            )
+        }
+
+        fn select(kernel: &Kernel, args: &[(&str, &str)]) -> Result<Representation> {
+            block_on(kernel.issue(request(args), &Capability::root()))
         }
 
         const RIVER: [(&str, &str); 3] = [
@@ -3322,15 +3329,116 @@ mod tests {
         }
 
         #[test]
-        fn a_refusal_by_size_is_not_cached() {
+        fn a_refusal_by_size_is_served_again_until_a_cut_or_its_expiry() {
             let calls = Arc::new(AtomicUsize::new(0));
             let clock = Arc::new(Moving(AtomicU64::new(1_000)));
             let kernel = kernel(None, &calls, &clock);
             assert_too_large(select(&kernel, &RIVER));
             assert_too_large(select(&kernel, &RIVER));
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "the second read recomputed"
+            );
+
+            // A cut of the `graph=` source's thread drops the cached refusal.
+            kernel.cut("urn:test:river");
+            assert_too_large(select(&kernel, &RIVER));
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                2,
+                "the cut did not drop the refusal"
+            );
+            assert_too_large(select(&kernel, &RIVER));
             assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+            // Bounded: just inside the expiry it is still served, at it it recomputes.
+            assert_eq!(budget::TOO_LARGE_EXPIRY, Duration::from_secs(300));
+            let expiry = budget::TOO_LARGE_EXPIRY.as_millis() as u64;
+            clock.0.fetch_add(expiry - 1, Ordering::SeqCst);
+            assert_too_large(select(&kernel, &RIVER));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            clock.0.fetch_add(1, Ordering::SeqCst);
+            assert_too_large(select(&kernel, &RIVER));
+            assert_eq!(calls.load(Ordering::SeqCst), 3, "served past its expiry");
+
+            // The bound is in the key: a request that allows the rows is answered.
             let rows = [RIVER[0], RIVER[1], ("max_rows", "3")];
             assert!(select(&kernel, &rows).is_ok());
+            // The byte bound's refusal is cached the same way.
+            let bytes = [RIVER[0], RIVER[1], ("max_bytes", "64")];
+            assert_too_large(select(&kernel, &bytes));
+            assert_too_large(select(&kernel, &bytes));
+            assert_eq!(calls.load(Ordering::SeqCst), 5);
+        }
+
+        #[test]
+        fn graph_refusals_are_cached_for_host_and_request_bounds() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let construct = SparqlEndpoint {
+                verb: "construct",
+                id: "sparql-construct".to_owned(),
+                answer: budget::AnswerBound::new(3, 64).unwrap(),
+                ..endpoint(None)
+            };
+            let space = EndpointSpace::new().bind(
+                Exact::new("urn:sparql:construct"),
+                Counted(construct, Arc::clone(&calls)),
+            );
+            let kernel =
+                Kernel::new(Arc::new(space)).with_clock(Arc::new(Moving(AtomicU64::new(1_000))));
+            let query =
+                "CONSTRUCT { ?s <urn:p> 1 } WHERE { VALUES ?s { <urn:a> <urn:b> <urn:c> } }";
+            let req = Request::new(Verb::Source, Iri::parse("urn:sparql:construct").unwrap())
+                .with_arg("query", ArgRef::Inline(query.as_bytes().to_vec()))
+                .with_arg("as", ArgRef::Inline(b"application/ld+json".to_vec()));
+            let fewer = req
+                .clone()
+                .with_arg("max_rows", ArgRef::Inline(b"2".to_vec()));
+            for (request, bound) in [(fewer, "2 triples"), (req, "64 bytes")] {
+                for _ in 0..2 {
+                    let result = block_on(kernel.issue(request.clone(), &Capability::root()));
+                    assert!(
+                        matches!(result, Err(Error::OverBudget { detail }) if detail.contains(bound))
+                    );
+                }
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn a_callers_memory_refusal_does_not_poison_the_same_query() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let clock = Arc::new(Moving(AtomicU64::new(1_000)));
+            let kernel = kernel(None, &calls, &clock);
+            // Only the run's byte pool changes. The graph source must reserve its Turtle.
+            let read = |bytes| {
+                block_on(kernel.issue_with_context(
+                    request(&RIVER[..2]),
+                    &Capability::root(),
+                    IssueContext::new().with_memory_limit(bytes),
+                ))
+            };
+            assert!(matches!(read(1), Err(Error::OverBudget { .. })));
+            assert!(read(1024).is_ok());
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        #[test]
+        fn a_timeout_is_retried_and_a_larger_budget_can_finish() {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let clock = Arc::new(Moving(AtomicU64::new(1_000)));
+            let kernel = kernel(None, &calls, &clock);
+            // Enough rows to outlast the watchdog, bounded even if it never fires.
+            let query = ("query", "SELECT ?a { ?a ?b ?c . ?d ?e ?f } LIMIT 50000");
+            let short = [query, ("as", "text/csv"), ("budget", "1")];
+            for _ in 0..2 {
+                assert!(matches!(select(&kernel, &short), Err(Error::Timeout(_))));
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert!(select(&kernel, &short[..2]).is_ok());
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
         }
 
         /// A shared store's writes through its raw handle cut no thread, so nothing could drop
