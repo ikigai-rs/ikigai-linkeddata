@@ -1,0 +1,256 @@
+#![cfg(all(feature = "jelly", feature = "transrept"))]
+
+use futures::executor::block_on;
+use ikigai_core::{
+    ArgRef, Body, Capability, Description, Endpoint, Exact, Invocation, Iri, Kernel, ReprType,
+    Representation, Request, Resolution, Scope, Space, Verb,
+};
+use ikigai_rdf::jelly::{decode_jelly, JellyLimits, Physical};
+use std::sync::Arc;
+
+const TTL: &str = "<urn:s> <urn:p> <urn:o> .\n";
+const NQ: &str = "<urn:s> <urn:p> <urn:o> <urn:g> .\n";
+const MEDIA: &str = "application/x-jelly-rdf";
+
+fn request(args: &[(&str, &[u8])]) -> Request {
+    args.iter().fold(
+        Request::new(Verb::Source, Iri::parse("urn:rdf:transrept").unwrap()),
+        |r, (name, value)| r.with_arg(*name, ArgRef::Inline(value.to_vec())),
+    )
+}
+
+fn issue(kernel: &Kernel, args: &[(&str, &[u8])]) -> ikigai_core::Result<Representation> {
+    block_on(kernel.issue(request(args), &Capability::root()))
+}
+
+#[test]
+fn default_space_does_not_advertise_jelly_but_opt_in_does() {
+    for (space, expected) in [
+        (ikigai_rdf::space(), false),
+        (ikigai_rdf::space_with_jelly(), true),
+    ] {
+        let Resolution::Hit(endpoint) = space.resolve(&request(&[]), &Scope::empty()) else {
+            panic!("transreptor")
+        };
+        let desc = endpoint.endpoint.describe();
+        let t = desc.transreption().unwrap();
+        assert!(!t.from.iter().any(|s| s == MEDIA));
+        assert_eq!(t.to.iter().any(|s| s == MEDIA), expected);
+    }
+}
+
+#[test]
+fn turtle_and_nquads_round_trip() {
+    let kernel = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    for (input, source, target, physical) in [
+        (TTL, "text/turtle", "text/turtle", Physical::Triples),
+        (
+            NQ,
+            "application/n-quads",
+            "application/n-quads",
+            Physical::Quads,
+        ),
+    ] {
+        let binary = issue(
+            &kernel,
+            &[
+                ("content", input.as_bytes()),
+                ("from", source.as_bytes()),
+                ("as", MEDIA.as_bytes()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(binary.repr_type.media_type, MEDIA);
+        let decoded = decode_jelly(&binary.bytes, JellyLimits::default(), "content").unwrap();
+        assert_eq!(decoded.physical, Some(physical));
+        let back = issue(
+            &kernel,
+            &[
+                ("content", &binary.bytes),
+                ("from", MEDIA.as_bytes()),
+                ("as", target.as_bytes()),
+            ],
+        )
+        .unwrap();
+        let format = oxrdfio::RdfFormat::from_media_type(target).unwrap();
+        let quads = oxrdfio::RdfParser::from_format(format)
+            .for_slice(&back.bytes)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(quads, decoded.quads);
+        if source == "application/n-quads" {
+            let error = issue(
+                &kernel,
+                &[
+                    ("content", &binary.bytes),
+                    ("from", MEDIA.as_bytes()),
+                    ("as", b"text/turtle"),
+                ],
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("named graphs") && error.contains("application/trig"),
+                "{error}"
+            );
+        }
+    }
+}
+
+struct Source {
+    media: &'static str,
+    bytes: Vec<u8>,
+}
+#[async_trait::async_trait]
+impl Endpoint for Source {
+    async fn invoke(&self, _: &Invocation<'_>) -> ikigai_core::Result<Representation> {
+        Ok(Representation::new(ReprType::new(self.media), self.bytes.clone()).cacheable())
+    }
+    async fn invoke_body(&self, _: &Invocation<'_>) -> ikigai_core::Result<Representation<Body>> {
+        Ok(
+            Representation::from_body(ReprType::new(self.media), Body::from(self.bytes.clone()))
+                .cacheable(),
+        )
+    }
+    fn describe(&self) -> Description {
+        Description::new("source").verb(Verb::Source)
+    }
+}
+
+#[test]
+fn source_media_identifies_jelly_and_relative_iris_use_the_source_base() {
+    let seed = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = issue(
+        &seed,
+        &[("content", TTL.as_bytes()), ("as", MEDIA.as_bytes())],
+    )
+    .unwrap()
+    .bytes;
+    let space = ikigai_rdf::space_with_jelly()
+        .bind(
+            Exact::new("urn:test:jelly"),
+            Source {
+                media: MEDIA,
+                bytes: binary,
+            },
+        )
+        .bind(
+            Exact::new("urn:http:get"),
+            Source {
+                media: "text/turtle",
+                bytes: b"<s> <p> <o> .".to_vec(),
+            },
+        );
+    let kernel = Kernel::new(Arc::new(space));
+    let text = issue(
+        &kernel,
+        &[("src", b"urn:test:jelly"), ("as", b"application/n-quads")],
+    )
+    .unwrap();
+    assert!(String::from_utf8(text.bytes).unwrap().contains("<urn:s>"));
+    let relative = issue(
+        &kernel,
+        &[
+            ("src", b"http://example.test/base"),
+            ("as", MEDIA.as_bytes()),
+        ],
+    )
+    .unwrap();
+    let decoded = decode_jelly(&relative.bytes, JellyLimits::default(), "content").unwrap();
+    assert_eq!(
+        decoded.quads[0].subject.to_string(),
+        "<http://example.test/s>"
+    );
+}
+
+struct Live;
+#[async_trait::async_trait]
+impl Endpoint for Live {
+    async fn invoke(&self, _: &Invocation<'_>) -> ikigai_core::Result<Representation> {
+        Ok(Representation::new(
+            ReprType::new("text/turtle"),
+            TTL.as_bytes().to_vec(),
+        ))
+    }
+    async fn invoke_body(&self, _: &Invocation<'_>) -> ikigai_core::Result<Representation<Body>> {
+        let chunks =
+            futures::stream::iter(vec![Ok(ikigai_core::Bytes::from_static(TTL.as_bytes()))]);
+        Ok(Representation::from_body(
+            ReprType::new("text/turtle"),
+            Body::once(chunks),
+        ))
+    }
+    fn describe(&self) -> Description {
+        Description::new("live").verb(Verb::Source)
+    }
+}
+
+#[test]
+fn stable_sources_are_replayable_and_live_sources_are_one_shot() {
+    let space = ikigai_rdf::space_with_jelly()
+        .bind(
+            Exact::new("urn:test:stored"),
+            Source {
+                media: "text/turtle",
+                bytes: TTL.as_bytes().to_vec(),
+            },
+        )
+        .bind(Exact::new("urn:test:live"), Live);
+    let kernel = Kernel::new(Arc::new(space));
+    for (src, replayable) in [("urn:test:stored", true), ("urn:test:live", false)] {
+        let result = block_on(kernel.issue_body(
+            request(&[("src", src.as_bytes()), ("as", MEDIA.as_bytes())]),
+            &Capability::root(),
+        ))
+        .unwrap();
+        assert_eq!(matches!(result.bytes, Body::Replay(_)), replayable, "{src}");
+        assert_eq!(matches!(result.bytes, Body::Once(_)), !replayable, "{src}");
+        let bytes = block_on(result.bytes.collect(100_000)).unwrap();
+        assert_eq!(
+            decode_jelly(&bytes, JellyLimits::default(), "content")
+                .unwrap()
+                .quads
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_large_export_names_the_default_limit_and_a_host_can_raise_it() {
+    use futures::TryStreamExt;
+    let document = TTL.repeat(300_000);
+    let default = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = issue(
+        &default,
+        &[("content", document.as_bytes()), ("as", MEDIA.as_bytes())],
+    )
+    .unwrap()
+    .bytes;
+    let read = |kernel: &Kernel| {
+        let answer = block_on(kernel.issue_body(
+            request(&[
+                ("content", &binary),
+                ("from", MEDIA.as_bytes()),
+                ("as", b"application/n-quads"),
+            ]),
+            &Capability::root(),
+        ))
+        .unwrap();
+        block_on(
+            answer
+                .bytes
+                .into_stream()
+                .try_fold(0usize, |total, bytes| async move {
+                    Ok(total + bytes.iter().filter(|&&b| b == b'\n').count())
+                }),
+        )
+    };
+    let error = read(&default).unwrap_err().to_string();
+    assert!(error.contains("JellyLimits::parsed_bytes"), "{error}");
+    let limits = JellyLimits::default()
+        .with_parsed_bytes(128 << 20)
+        .with_nodes(2_000_000);
+    let larger = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly_limits(limits)));
+    assert_eq!(read(&larger).unwrap(), 300_000);
+}

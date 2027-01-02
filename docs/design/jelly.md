@@ -52,6 +52,29 @@ The serialized SHA-256 values in this run were, in table order: synthetic Jelly 
 
 RDFLib warned that negative `xsd:gYear` values were outside Python's date range. Cardinality checks do not establish graph isomorphism or lexical fidelity, and RDFLib may normalize literals. These numbers compare different parsers on one machine, not an ikigai codec or a general speed claim. No genuine layer feed, named-graph dataset, Rust parser, cross-implementation comparison, peak memory or cold-start cost was measured. Repeat with an authorized representative layer fixture and the Rust codec, record provenance and resource use, and check semantic equality before shipping.
 
+## Implementation status (2027-01-02)
+
+The opt-in `space_with_jelly` exposes the flat Jelly face; the default `space` is unchanged. Supply `from=application/x-jelly-rdf` for binary `content`, or use a typed `src`. To select quad input in untyped `content`, supply `from=application/n-quads` (or `application/trig`); Turtle is the default. The host can set limits with `space_with_jelly_limits`. The decoder counts its node and parsed-byte limits over the whole stream even though output streams frame by frame; the 64 MiB parsed-byte default may refuse a large export, and the host must raise it or the caller split the export. The encoder also limits input without a completed statement and its conservative blank-node-label estimate to 64 MiB each, counting repeated labels. Blank nodes are preserved, not skolemized, because this conversion represents the caller's RDF, including blank-node identity.
+
+The byte-body and host transport tests cover errors at a frame boundary and cuts within frames. The flat RDF face refuses Jelly `MESSAGES` because the target syntaxes cannot preserve boundaries. The separate `JellyMessageDecoder` returns statements and message ends; it uses the shared term codec and is tested against the vendored message vectors, including messages spanning frames and EOF. Automatic transreptor invocation supplies `content` and `as` but no `from` value; it cannot reliably identify a Jelly body without its media type. The opt-in space therefore does not advertise Jelly as an automatic input; use `src` or specify `from` directly. These gaps preclude claiming that all the acceptance gates have passed.
+
+## Rust codec measurements (2027-01-02)
+
+The executable `crates/ikigai-rdf/examples/jelly_measure.rs` repeats the two workloads above with the current Rust codec. The environment was Linux 7.2.15 x86-64, Intel Core i7-11800H, rustc 1.100.1, Cargo 1.100.1, oxrdf 0.3.6, oxrdfio 0.2.8 and prost 0.14.6; the binary was built with `cargo build --release -p ikigai-rdf --features jelly --example jelly_measure`. It creates an oxrdf graph from each NT input, serializes that graph in each format, and asserts exact graph equality after each parse. These two inputs contain no blank nodes; this equality check is not a general graph-isomorphism test. The 150,000-line input prefix and original gzip hashes match the earlier run. The synthetic input generated in the same order as the Python script had SHA-256 `c2b0c16f4cd5e5af03923f5745cb5a129ba23c7fb65dd18881639d721e3cf410`.
+
+Prepare the inputs with `python3 docs/design/experiments/jelly_rust_inputs.py flat_10K.nt.gz OUTPUT_DIRECTORY`. Run `jelly_measure prepare INPUT.nt OUTPUT_PREFIX` with a prefix distinct from the input path, then `jelly_measure read FORMAT OUTPUT_PREFIX.FORMAT` for `jelly`, `nt` and `ttl`. Each read process loads the serialized bytes, performs one warm-up parse and seven timed parses, and reports their median. A separate `/usr/bin/time -f 'process elapsed %e seconds; peak RSS %M KiB' jelly_measure cold FORMAT FILE` starts a new process, reads the file and parses once; its elapsed time includes process startup and file reading. These are cold **processes**, not cold filesystem caches. Peak RSS below is from that cold process and includes the input bytes and graph, not only parser working memory. Jelly is decoded to a vector before insertion into a graph; the other parsers also collect into a vector. Jelly's node and parsed-byte totals are raised to 10 million and 512 MiB for this experiment. Sizes and serialization hashes are not canonical: graph iteration order may vary.
+
+| Workload | Format | Bytes | Median parse seconds | Cold process seconds | Cold peak RSS KiB |
+|---|---|---:|---:|---:|---:|
+| Synthetic (15,000) | Jelly | 386,759 | 0.027391 | 0.03 | 23,480 |
+| Synthetic (15,000) | NT | 1,261,120 | 0.029467 | 0.03 | 24,196 |
+| Synthetic (15,000) | Turtle | 933,340 | 0.029624 | 0.03 | 24,120 |
+| DBpedia (141,891) | Jelly | 7,095,390 | 0.448549 | 0.51 | 219,192 |
+| DBpedia (141,891) | NT | 22,359,710 | 0.451995 | 0.52 | 233,464 |
+| DBpedia (141,891) | Turtle | 13,929,175 | 0.453475 | 0.50 | 225,472 |
+
+In table order, serialized SHA-256 values were `81b5078aa4b7d502a3092041e3cc8e659b7425f16283f8716824897d1c88d12d`, `8d7d0ccd7c9ff0babb0274756fc10f5bfe248bf99ad5b432bbc131c9c2b38003`, `21d4e621ff106dd885e3b3d7ca3680391d67c23d08b57b5adc199e2a8f57852d`, `a6cbd919b5a6a9fb3157e919a36e1ad332fced96d5ee227388d4e19ab0d3efd1`, `9a0b3ff7b2de98c5b42eaffef242fd07a8570b1dbf90d3ee87d206c3392cbfe5`, and `d76493b72c798b4c29e907d87f10eb096b0efb99be5add14ea52768090dfd70e`. The sample remains a flattened DBpedia prefix, not an authorized representative layer feed; no named graphs or message boundaries were measured. These numbers do not measure the streamed body adapter or establish production readiness.
+
 ## Hosts, faces and deferred work
 
 - A layer feed host could offer Jelly for its RDF data when requested, subject to its actual feed contract and authorization; this repository does not establish that contract. The separate `ikigai-feed` RSS/Atom lifter currently produces Turtle. A store export can stream QUADS to preserve graph names. Verify layer boundaries, host negotiation and byte-body support before declaring either face.

@@ -57,7 +57,7 @@ rdfxml = ["dep:quick-xml"]
 rdf-12 = ["oxrdf/rdf-12", "oxttl/rdf-12", "oxrdfio?/rdf-12"]
 
 # Jelly-RDF 1.2 (ledger #5055): a bounded prost codec for flat TRIPLES and QUADS streams, both
-# directions, as a library API. Off by default; no face or media type uses it yet.
+# directions. Off by default; the Jelly face requires an explicit `space_with_jelly` choice.
 jelly = ["dep:prost"]
 
 # oxrdf/oxrdfio depend on getrandom; on wasm its JS backend must be enabled (paired
@@ -66,6 +66,14 @@ jelly = ["dep:prost"]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
+# Exercise Jelly failure propagation through the published host transports.
+ikigai-web = "0.8.2"
+ikigai-wire = "0.8.2"
+tokio = { version = "1", features = ["macros", "rt", "io-util"] }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # The Jelly tests build frames by hand (`src/jelly/tests.rs`); the same prost line as the feature.
 prost = "0.14"
 oxttl = { version = "0.2", features = ["rdf-12"] }
@@ -89,3 +97,7 @@ ikigai-conformance = "0.16.0"
 [[example]]
 name = "jelly_interop"
 required-features = ["jelly", "rdf-12"]
+
+[[example]]
+name = "jelly_measure"
+required-features = ["jelly", "transrept"]
