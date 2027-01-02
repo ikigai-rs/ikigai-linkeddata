@@ -28,6 +28,7 @@ fn default_space_does_not_advertise_jelly_but_opt_in_does() {
     let default = Kernel::new(Arc::new(ikigai_rdf::space()));
     let enabled = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
     assert!(default.select_transreptor("text/turtle", MEDIA).is_none());
+    assert!(default.select_transreptor(MEDIA, "text/turtle").is_none());
     for (source, endpoint, document, physical) in [
         ("text/turtle", "urn:rdf:jelly-graph", TTL, Physical::Triples),
         (
@@ -51,7 +52,21 @@ fn default_space_does_not_advertise_jelly_but_opt_in_does() {
             Some(physical)
         );
     }
-    assert!(enabled.select_transreptor(MEDIA, "text/turtle").is_none());
+    let plan = enabled.select_transreptor(MEDIA, "text/turtle").unwrap();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].endpoint, "urn:rdf:jelly-decoder");
+    let encoded = issue(
+        &enabled,
+        &[("content", TTL.as_bytes()), ("as", MEDIA.as_bytes())],
+    )
+    .unwrap();
+    let req = Request::new(Verb::Source, Iri::parse(&plan[0].endpoint).unwrap())
+        .with_arg("content", ArgRef::Inline(encoded.bytes))
+        .with_arg("as", ArgRef::Inline(b"text/turtle".to_vec()));
+    let decoded = block_on(enabled.issue(req, &Capability::root())).unwrap();
+    assert!(String::from_utf8(decoded.bytes)
+        .unwrap()
+        .contains("<urn:s>"));
     assert!(enabled
         .select_transreptor("application/rdf+xml", "text/html")
         .is_some());
@@ -59,6 +74,7 @@ fn default_space_does_not_advertise_jelly_but_opt_in_does() {
         "urn:rdf:transrept",
         "urn:rdf:jelly-graph",
         "urn:rdf:jelly-dataset",
+        "urn:rdf:jelly-decoder",
     ] {
         let description = enabled.describe_pattern(endpoint).unwrap();
         assert_eq!(
@@ -347,4 +363,34 @@ fn a_triple_term_survives_without_becoming_an_asserted_statement() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(quads, decoded.quads);
+}
+
+struct Planned(Vec<u8>);
+#[async_trait::async_trait]
+impl Endpoint for Planned {
+    async fn invoke(&self, inv: &Invocation<'_>) -> ikigai_core::Result<Representation> {
+        self.invoke_body(inv).await?.collect(100_000).await
+    }
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> ikigai_core::Result<Representation<Body>> {
+        let plan = inv.select_transreptor(MEDIA, "text/turtle").unwrap();
+        let input = Representation::from_body(ReprType::new(MEDIA), Body::from(self.0.clone()));
+        inv.transrept(input, &plan).await
+    }
+}
+
+#[test]
+fn core_plan_passes_binary_content_to_the_selected_decoder() {
+    let seed = Kernel::new(Arc::new(ikigai_rdf::space_with_jelly()));
+    let binary = issue(
+        &seed,
+        &[("content", TTL.as_bytes()), ("as", MEDIA.as_bytes())],
+    )
+    .unwrap()
+    .bytes;
+    let kernel = Kernel::new(Arc::new(
+        ikigai_rdf::space_with_jelly().bind(Exact::new("urn:test:plan"), Planned(binary)),
+    ));
+    let req = Request::new(Verb::Source, Iri::parse("urn:test:plan").unwrap());
+    let out = block_on(kernel.issue(req, &Capability::root())).unwrap();
+    assert!(String::from_utf8(out.bytes).unwrap().contains("<urn:s>"));
 }

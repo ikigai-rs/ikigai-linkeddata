@@ -286,6 +286,10 @@ pub fn space_with_jelly_limits(limits: crate::jelly::JellyLimits) -> EndpointSpa
                 physical: crate::jelly::Physical::Quads,
             },
         )
+        .bind(
+            Exact::new("urn:rdf:jelly-decoder"),
+            JellyDecodeEndpoint { limits },
+        )
 }
 
 #[cfg(feature = "jelly")]
@@ -481,6 +485,56 @@ impl Endpoint for JellyEncodeEndpoint {
             .transreptor(from, [JELLY_MEDIA])
             .incremental()
             .fails(FailureClass::OverBudget)
+    }
+}
+
+// A distinct input route carries the media type in the endpoint selection, since the core
+// executor passes a body and target but not the body's source media type as an argument.
+#[cfg(feature = "jelly")]
+struct JellyDecodeEndpoint {
+    limits: crate::jelly::JellyLimits,
+}
+
+#[cfg(feature = "jelly")]
+#[async_trait::async_trait]
+impl Endpoint for JellyDecodeEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        let answer = self.invoke_body(inv).await?;
+        let bytes = inv.collect(answer.bytes).await?;
+        Ok(Representation::new(answer.repr_type, bytes.to_vec()).cacheable())
+    }
+
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<Body>> {
+        use crate::jelly::body::{decode_body, TextTarget};
+        let target = inv.optional_str("as")?.unwrap_or("text/turtle");
+        let (format, target) = match format_for(target) {
+            Some(RdfFormat::Turtle) => (RdfFormat::Turtle, TextTarget::Turtle),
+            Some(RdfFormat::NQuads) => (RdfFormat::NQuads, TextTarget::NQuads),
+            Some(RdfFormat::TriG) => (RdfFormat::TriG, TextTarget::TriG),
+            _ => return Err(Error::InvalidArgument { name: "as".into(), detail: "Jelly input can be written as text/turtle, application/n-quads or application/trig; choose one of those targets".into() }),
+        };
+        let body = decode_body(inv.content_body("content").await?, target, self.limits);
+        Ok(Representation::from_body(
+            ReprType::new(format.media_type()).with_param("charset", "utf-8"),
+            body,
+        )
+        .cacheable())
+    }
+
+    fn name(&self) -> &str {
+        "rdf-jelly-decoder"
+    }
+
+    fn describe(&self) -> Description {
+        Description::new(self.name())
+            .title("Jelly RDF decoding")
+            .summary("Decode delimited Jelly-RDF as Turtle, TriG or N-Quads. The default reader counts the whole stream against a 64 MiB parsed-data limit; split larger exports or ask the host to raise JellyLimits.")
+            .verb(Verb::Source)
+            .input(ArgSpec::new("content").summary("raw delimited Jelly-RDF bytes to decode").class("http://www.w3.org/2001/XMLSchema#base64Binary").reads_body())
+            .input(ArgSpec::new("as").summary("text/turtle, application/n-quads or application/trig").class(XSD_STRING).default_value("text/turtle"))
+            .output("text/turtle").output("application/n-quads").output("application/trig")
+            .transreptor([JELLY_MEDIA], ["text/turtle", "application/n-quads", "application/trig"])
+            .incremental().fails(FailureClass::OverBudget)
     }
 }
 

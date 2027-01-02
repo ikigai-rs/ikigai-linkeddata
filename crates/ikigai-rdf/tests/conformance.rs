@@ -190,11 +190,23 @@ fn jelly_space_conforms() {
         DIFF,
         "rdf-jelly-graph",
         "rdf-jelly-dataset",
+        "rdf-jelly-decoder",
     ];
     let suite = names
         .iter()
         .fold(Suite::new(), |suite, id| {
-            let fixture = Fixture::new(*id, Verb::Source).arg("content", BASE);
+            let fixture = if *id == "rdf-jelly-decoder" {
+                let quads = oxrdfio::RdfParser::from_format(oxrdfio::RdfFormat::Turtle)
+                    .for_slice(BASE.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let bytes =
+                    ikigai_rdf::jelly::encode_jelly(ikigai_rdf::jelly::Physical::Triples, &quads)
+                        .unwrap();
+                Fixture::new(*id, Verb::Source).arg_bytes("content", bytes)
+            } else {
+                Fixture::new(*id, Verb::Source).arg("content", BASE)
+            };
             let fixture = if *id == UNION || *id == DIFF {
                 fixture.arg("with", WITH)
             } else {
